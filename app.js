@@ -169,6 +169,269 @@ let areaActual          = null;
 let mesActual           = null;
 
 /* ══════════════════════════════════
+   MEDIDOR DE CONSUMO DE FIRESTORE (estimado)
+   Cuenta los documentos que lee/escribe la app y los envía cada 5 min al
+   Apps Script (no usa Firestore). El administrador lo ve en «📊 Consumo
+   Firebase»; el script le avisa por correo al 70 %, 90 % y 100 %.
+══════════════════════════════════ */
+const USO_FIN_PRUEBA = '2026-12-09';          // fin de la prueba gratuita de Google Cloud
+const USO_PERIODO_MS = 5 * 60 * 1000;
+let _usoPend = { dia: '', l: {}, e: {}, c: {} };
+let _usoCola = [];
+let _usoEnviando = false, _usoFallos = 0, _usoIniciado = false;
+let _usoDatos = null, _usoTimerConsulta = null;
+
+function _usoDia() {   // la cuota diaria de Google se reinicia a medianoche, hora del Pacífico
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  } catch (e) { return new Date().toISOString().slice(0, 10); }
+}
+function _usoVacio(dia) { return { dia, l: {}, e: {}, c: {} }; }
+function _usoHay(p) { return Object.keys(p.l).length > 0 || Object.keys(p.e).length > 0; }
+function _usoColeccion(x) {
+  try {
+    const p = x.path || (x._query && x._query.path && x._query.path.canonicalString && x._query.path.canonicalString()) || '';
+    return String(p).split('/')[0] || 'otra';
+  } catch (e) { return 'otra'; }
+}
+function _usoContar(tipo, col, n) {
+  n = n || 1;
+  const dia = _usoDia();
+  if (_usoPend.dia !== dia) {
+    if (_usoHay(_usoPend)) _usoCola.push(_usoPend);
+    _usoPend = _usoVacio(dia);
+  }
+  const m = tipo === 'l' ? _usoPend.l : _usoPend.e;
+  col = String(col || 'otra');
+  m[col] = (m[col] || 0) + n;
+  if (tipo === 'l') {
+    const ctx = String(window._usoContexto || 'inicio');
+    _usoPend.c[ctx] = (_usoPend.c[ctx] || 0) + n;
+  }
+}
+async function _usoEnviar() {
+  if (_usoEnviando || _usoFallos >= 3) return;
+  if (_usoHay(_usoPend)) { _usoCola.push(_usoPend); _usoPend = _usoVacio(_usoPend.dia); }
+  if (_usoCola.length > 6) _usoCola = _usoCola.slice(-6);
+  if (!_usoCola.length) return;
+  if (!GAS_DRIVE_URL || GAS_DRIVE_URL.indexOf('PEGAR_') === 0 || !auth || !auth.currentUser) return;
+  _usoEnviando = true;
+  try {
+    while (_usoCola.length) {
+      await gasDrive('usoReportar', _usoCola[0]);
+      _usoCola.shift();
+      _usoFallos = 0;
+    }
+  } catch (e) {
+    _usoFallos++;      // si el script aún no tiene la versión nueva, se deja de insistir tras 3 intentos
+  } finally { _usoEnviando = false; }
+}
+function iniciarMedidorUso() {
+  if (_usoIniciado) return;
+  _usoIniciado = true;
+  setInterval(_usoEnviar, USO_PERIODO_MS);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') _usoEnviar(); });
+}
+
+/* ── Panel «Consumo Firebase» (solo administrador) ── */
+const _usoEsc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const _usoSuma = m => Object.values(m || {}).reduce((a, b) => a + b, 0);
+function _usoColor(p) { return p >= 90 ? '#c62828' : p >= 70 ? '#ef8f00' : '#2e7d32'; }
+function _usoDiasParaFin() {
+  const ec = new Date(Date.now() - 5 * 3600000);
+  const hoy = Date.UTC(ec.getUTCFullYear(), ec.getUTCMonth(), ec.getUTCDate());
+  return Math.round((new Date(USO_FIN_PRUEBA + 'T00:00:00Z').getTime() - hoy) / 86400000);
+}
+function _usoResumen(r) {
+  const cfg = r.config;
+  const d = r.dias.find(x => x.dia === _usoDia()) || { dia: _usoDia(), l: {}, e: {}, c: {} };
+  const lec = Math.round(_usoSuma(d.l) * cfg.factor), esc = _usoSuma(d.e);
+  return { d, lec, esc, pl: lec / cfg.limiteL * 100, pe: esc / cfg.limiteE * 100 };
+}
+async function _usoConsultar() {
+  const r = await gasDrive('usoConsultar', {});
+  _usoDatos = r;
+  _usoActualizarIndicador();
+  return r;
+}
+function _usoActualizarIndicador() {
+  if (!_usoDatos) return;
+  const { pl, pe } = _usoResumen(_usoDatos);
+  const p = Math.max(pl, pe);
+  const pto = $('consumo-fb-punto');
+  if (pto) { pto.style.background = _usoColor(p); pto.title = Math.round(p) + ' %'; }
+  const txt = $('consumo-fb-pct'); if (txt) txt.textContent = Math.round(p) + ' %';
+  let b = $('consumo-fb-banner');
+  if (p >= 70) {
+    if (!b) {
+      b = document.createElement('div'); b.id = 'consumo-fb-banner';
+      b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9997;padding:8px 14px;font:600 13px system-ui,sans-serif;color:#fff;text-align:center;cursor:pointer';
+      b.onclick = () => abrirPanelConsumo();
+      document.body.appendChild(b);
+    }
+    b.style.background = _usoColor(p);
+    b.textContent = (p >= 100 ? '🚨 Cuota diaria de Firestore agotada' : '⚠️ Consumo estimado de Firestore al ' + Math.round(p) + ' % del límite diario') + ' — clic para ver el detalle';
+  } else if (b) b.remove();
+}
+function iniciarPanelConsumo() {
+  if (!esAdmin() || $('btn-consumo-fb')) return;
+  const btn = document.createElement('button');
+  btn.id = 'btn-consumo-fb'; btn.type = 'button';
+  btn.style.cssText = 'position:fixed;left:14px;bottom:14px;z-index:9996;border:1px solid #9994;border-radius:20px;padding:7px 13px;background:#fff;color:#222;font:600 12px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 8px #0003;display:flex;align-items:center;gap:7px';
+  btn.innerHTML = '<span id="consumo-fb-punto" style="width:10px;height:10px;border-radius:50%;background:#999"></span>📊 Consumo Firebase <span id="consumo-fb-pct" style="opacity:.7"></span>';
+  btn.onclick = () => abrirPanelConsumo();
+  document.body.appendChild(btn);
+  _usoConsultar().catch(() => {});
+  if (!_usoTimerConsulta) _usoTimerConsulta = setInterval(() => { _usoConsultar().catch(() => {}); }, USO_PERIODO_MS);
+}
+function _usoBarra(titulo, valor, limite, pct) {
+  const w = Math.min(100, pct).toFixed(1);
+  return `<div style="margin:12px 0"><div style="display:flex;justify-content:space-between;font-size:13px"><b>${titulo}</b><span>${valor.toLocaleString('es-EC')} / ${limite.toLocaleString('es-EC')} (${Math.round(pct)} %)</span></div>
+  <div style="height:14px;background:#e6e6e6;border-radius:7px;overflow:hidden;margin-top:4px"><div style="height:100%;width:${w}%;background:${_usoColor(pct)}"></div></div></div>`;
+}
+function _usoTabla(titulo, mapa, factor, tope) {
+  const filas = Object.entries(mapa || {}).sort((a, b) => b[1] - a[1]).slice(0, tope);
+  if (!filas.length) return '';
+  return `<div style="margin-top:14px"><b style="font-size:13px">${titulo}</b><table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:4px">` +
+    filas.map(([k, v]) => `<tr><td style="padding:3px 6px;border-bottom:1px solid #eee">${_usoEsc(k)}</td><td style="padding:3px 6px;border-bottom:1px solid #eee;text-align:right">${Math.round(v * factor).toLocaleString('es-EC')}</td></tr>`).join('') + '</table></div>';
+}
+function _usoGrafico(r) {
+  const cfg = r.config, dias = r.dias.slice(-30);
+  if (!dias.length) return '<p style="font-size:12px;color:#666">Aún no hay historial.</p>';
+  const vals = dias.map(d => Math.round(_usoSuma(d.l) * cfg.factor));
+  const max = Math.max(cfg.limiteL, ...vals), W = 560, H = 120, bw = W / 30;
+  const barras = vals.map((v, i) => {
+    const h = Math.max(1, v / max * (H - 18));
+    return `<rect x="${i * bw + 2}" y="${H - 14 - h}" width="${bw - 4}" height="${h}" fill="${_usoColor(v / cfg.limiteL * 100)}"><title>${dias[i].dia}: ${v.toLocaleString('es-EC')} lecturas</title></rect>`;
+  }).join('');
+  const yl = H - 14 - cfg.limiteL / max * (H - 18);
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto"><line x1="0" x2="${W}" y1="${yl}" y2="${yl}" stroke="#c62828" stroke-dasharray="4 3"/><text x="2" y="${yl - 3}" font-size="9" fill="#c62828">límite ${cfg.limiteL.toLocaleString('es-EC')}</text>${barras}
+  <text x="0" y="${H - 2}" font-size="9" fill="#666">${dias[0].dia}</text><text x="${W}" y="${H - 2}" font-size="9" fill="#666" text-anchor="end">${dias[dias.length - 1].dia}</text></svg>`;
+}
+async function abrirPanelConsumo() {
+  if (!esAdmin()) return;
+  let ov = $('consumo-fb-modal');
+  if (!ov) {
+    ov = document.createElement('div'); ov.id = 'consumo-fb-modal';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0008;display:flex;align-items:center;justify-content:center;padding:14px';
+    ov.onclick = e => { if (e.target === ov) ov.style.display = 'none'; };
+    document.body.appendChild(ov);
+  }
+  ov.style.display = 'flex';
+  ov.innerHTML = '<div style="background:#fff;color:#222;padding:24px;border-radius:12px;font:14px system-ui">Cargando consumo…</div>';
+  let r;
+  try { r = await _usoConsultar(); }
+  catch (e) {
+    ov.innerHTML = `<div style="background:#fff;color:#222;padding:24px;border-radius:12px;max-width:440px;font:14px system-ui"><b>No se pudo leer el consumo</b><p style="font-size:13px">${_usoEsc(e.message)}</p><p style="font-size:12px;color:#666">Si acaba de actualizar la aplicación, verifique que el Apps Script tenga instalada la versión nueva (Implementar → Administrar implementaciones → Nueva versión).</p><button onclick="document.getElementById('consumo-fb-modal').style.display='none'">Cerrar</button></div>`;
+    return;
+  }
+  const { d, lec, esc, pl, pe } = _usoResumen(r), cfg = r.config;
+  const dias = _usoDiasParaFin();
+  const colorFin = dias <= 2 ? '#c62828' : dias <= 4 ? '#ef8f00' : '#2e7d32';
+  const finTxt = dias > 0 ? `faltan <b>${dias} día${dias !== 1 ? 's' : ''}</b>` : (dias === 0 ? '<b>termina hoy</b>' : '<b>ya terminó</b>');
+  ov.innerHTML = `<div style="background:#fff;color:#222;border-radius:12px;max-width:640px;width:100%;max-height:92vh;overflow:auto;padding:20px 22px;font:14px system-ui,sans-serif">
+    <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">📊 Consumo de Firebase (estimado)</h3>
+      <button onclick="document.getElementById('consumo-fb-modal').style.display='none'" style="border:0;background:none;font-size:20px;cursor:pointer">✕</button></div>
+    <p style="font-size:12px;color:#666;margin:4px 0 0">Día del ${_usoEsc(d.dia)} (hora del Pacífico). La cuota se reinicia a las <b>03:00 de Ecuador</b>.</p>
+    ${_usoBarra('Lecturas', lec, cfg.limiteL, pl)}
+    ${_usoBarra('Escrituras', esc, cfg.limiteE, pe)}
+    <div style="border-left:4px solid ${colorFin};background:#f7f7f7;padding:8px 12px;font-size:13px;margin:12px 0">
+      <b>Plan y prueba gratuita:</b> la prueba de Google Cloud termina el <b>9 de diciembre de 2026</b> (${finTxt}). Antes de esa fecha conviene volver al plan <b>Spark</b> (sin cobros): Firebase → Uso y facturación → Modificar plan.</div>
+    ${_usoTabla('Lecturas por colección', d.l, cfg.factor, 10)}
+    ${_usoTabla('Lecturas por sección de la app', d.c, cfg.factor, 8)}
+    <div style="margin-top:14px"><b style="font-size:13px">Lecturas de los últimos 30 días</b>${_usoGrafico(r)}</div>
+    <p style="font-size:11px;color:#777;margin-top:12px">Es una estimación: cuenta lo que hace la aplicación y suma un margen (×${cfg.factor}) por las lecturas internas de las reglas de seguridad. El dato oficial está en Firebase → Firestore → Uso. El administrador recibe un correo al 70 %, 90 % y 100 %.</p>
+    <div style="text-align:right;margin-top:8px"><button onclick="abrirPanelConsumo()" style="padding:6px 12px;cursor:pointer">↻ Actualizar</button></div></div>`;
+}
+window.abrirPanelConsumo = abrirPanelConsumo;
+
+/* ══════════════════════════════════
+   CACHÉ DE COLECCIONES COMPLETAS (ahorro de lecturas de Firestore)
+   «personal» (~5.500 docs) y «accesos» se descargaban enteras cada vez que
+   se abría una pestaña. Ahora se guardan en memoria unos minutos y se
+   invalidan/actualizan solas cuando la propia app escribe en ellas.
+══════════════════════════════════ */
+const CACHE_COL_TTL = { personal: 10 * 60 * 1000, accesos: 5 * 60 * 1000 };
+const _cacheColecciones = new Map(); // nombre -> { ts, items:[{id,data}] } | { promesa }
+
+function _snapDesdeItems(items) {
+  const docs = items.map(it => ({ id: it.id, exists: () => true, data: () => ({ ...it.data }) }));
+  return { docs, size: docs.length, empty: docs.length === 0, forEach: fn => docs.forEach(fn) };
+}
+
+async function leerColeccionCacheada(nombre, forzar = false) {
+  const ttl = CACHE_COL_TTL[nombre] || 5 * 60 * 1000;
+  const e = _cacheColecciones.get(nombre);
+  if (!forzar && e) {
+    if (e.items && Date.now() - e.ts < ttl) return _snapDesdeItems(e.items);
+    if (e.promesa) return _snapDesdeItems(await e.promesa);
+  }
+  const promesa = window._fb.getDocs(window._fb.collection(db, nombre)).then(snap => {
+    const items = snap.docs.map(d => ({ id: d.id, data: d.data() }));
+    _cacheColecciones.set(nombre, { ts: Date.now(), items });
+    return items;
+  });
+  _cacheColecciones.set(nombre, { promesa });
+  try { return _snapDesdeItems(await promesa); }
+  catch (err) { _cacheColecciones.delete(nombre); throw err; }
+}
+
+/* Lectura de un documento con caché corta (p. ej. Resumen General, que lee un documento por área) */
+const _cacheDocs = new Map();
+async function leerDocCacheado(ref, ttlMs) {
+  const k = ref.path, e = _cacheDocs.get(k);
+  if (e && Date.now() - e.ts < ttlMs) return { exists: () => e.existe, data: () => e.datos, id: ref.id };
+  const snap = await window._fb.getDoc(ref);
+  const reg = { ts: Date.now(), existe: snap.exists(), datos: snap.exists() ? snap.data() : null };
+  _cacheDocs.set(k, reg);
+  if (_cacheDocs.size > 800) _cacheDocs.delete(_cacheDocs.keys().next().value);
+  return { exists: () => reg.existe, data: () => reg.datos, id: ref.id };
+}
+// Los guardados en novedades vacían esta caché para no mostrar datos viejos
+function invalidarCacheDocs() { _cacheDocs.clear(); }
+
+function invalidarCacheColeccion(nombre) {
+  if (nombre) _cacheColecciones.delete(nombre); else _cacheColecciones.clear();
+}
+window.invalidarCacheColeccion = invalidarCacheColeccion;
+
+function _cacheRutaDoc(ref) {
+  const p = ref && ref.path;
+  if (!p) return null;
+  const partes = p.split('/');
+  return (partes.length === 2 && CACHE_COL_TTL[partes[0]]) ? { col: partes[0], id: partes[1] } : null;
+}
+
+// Solo se «parchea» la caché con valores simples; cualquier otra cosa (fechas,
+// marcas de servidor, mapas anidados, rutas con punto) invalida y se vuelve a leer.
+function _datosSimples(d) {
+  if (!d || typeof d !== 'object') return false;
+  return Object.entries(d).every(([k, v]) => !k.includes('.') && (
+    v === null || ['string', 'number', 'boolean'].includes(typeof v) ||
+    (Array.isArray(v) && v.every(x => x === null || ['string', 'number', 'boolean'].includes(typeof x)))
+  ));
+}
+
+function _parcharCacheTrasEscritura(ref, tipo, data, opts) {
+  const k = _cacheRutaDoc(ref);
+  if (!k) return;
+  const e = _cacheColecciones.get(k.col);
+  if (!e || !e.items) { _cacheColecciones.delete(k.col); return; }
+  if (k.col !== 'personal') { _cacheColecciones.delete(k.col); return; }
+  const i = e.items.findIndex(x => x.id === k.id);
+  if (tipo === 'delete') { if (i >= 0) e.items.splice(i, 1); return; }
+  if (!_datosSimples(data)) { _cacheColecciones.delete(k.col); return; }
+  if (tipo === 'update') {
+    if (i >= 0) e.items[i].data = { ...e.items[i].data, ...data };
+    else _cacheColecciones.delete(k.col);
+    return;
+  }
+  const fusion = !!(opts && (opts.merge || opts.mergeFields));
+  const nuevo = fusion && i >= 0 ? { ...e.items[i].data, ...data } : { ...data };
+  if (i >= 0) e.items[i].data = nuevo; else e.items.push({ id: k.id, data: nuevo });
+}
+
+/* ══════════════════════════════════
    FIREBASE INIT
 ══════════════════════════════════ */
 let _resolveFirebase;
@@ -197,6 +460,75 @@ async function initFirebase() {
       createUserWithEmailAndPassword, signInWithEmailAndPassword,
       sendPasswordResetEmail, updateProfile
     };
+
+    // Escrituras que mantienen al día la caché de «personal» y «accesos»
+    const _fbSetDoc = setDoc, _fbUpdateDoc = updateDoc, _fbDeleteDoc = deleteDoc,
+          _fbAddDoc = addDoc, _fbWriteBatch = writeBatch;
+    window._fb.setDoc = async (ref, data, opts) => {
+      const r = await _fbSetDoc(ref, data, opts);
+      _parcharCacheTrasEscritura(ref, 'set', data, opts);
+      return r;
+    };
+    window._fb.updateDoc = async (ref, ...args) => {
+      const r = await _fbUpdateDoc(ref, ...args);
+      _parcharCacheTrasEscritura(ref, 'update', args.length === 1 ? args[0] : null);
+      return r;
+    };
+    window._fb.deleteDoc = async (ref) => {
+      const r = await _fbDeleteDoc(ref);
+      _parcharCacheTrasEscritura(ref, 'delete');
+      return r;
+    };
+    window._fb.addDoc = async (ref, data) => {
+      const r = await _fbAddDoc(ref, data);
+      if (ref && CACHE_COL_TTL[ref.path]) invalidarCacheColeccion(ref.path);
+      return r;
+    };
+    window._fb.writeBatch = (d) => {
+      const b = _fbWriteBatch(d);
+      const tocadas = new Set();
+      ['set', 'update', 'delete'].forEach(m => {
+        const orig = b[m].bind(b);
+        b[m] = (ref, ...a) => { const k = _cacheRutaDoc(ref); if (k) tocadas.add(k.col); return orig(ref, ...a); };
+      });
+      const commit = b.commit.bind(b);
+      b.commit = async () => { try { return await commit(); } finally { tocadas.forEach(c => invalidarCacheColeccion(c)); } };
+      return b;
+    };
+
+    // Conteo de lecturas/escrituras para el medidor de consumo
+    ['setDoc', 'updateDoc', 'deleteDoc', 'addDoc'].forEach(nombre => {
+      const orig = window._fb[nombre];
+      window._fb[nombre] = async (ref, ...a) => { const r = await orig(ref, ...a); _usoContar('e', _usoColeccion(ref)); if (ref && String(ref.path || '').indexOf('novedades/') === 0) invalidarCacheDocs(); return r; };
+    });
+    { const wbOrig = window._fb.writeBatch;
+      window._fb.writeBatch = (d) => {
+        const b = wbOrig(d), ops = [];
+        ['set', 'update', 'delete'].forEach(m => { const o = b[m].bind(b); b[m] = (ref, ...a) => { ops.push(_usoColeccion(ref)); return o(ref, ...a); }; });
+        const cm = b.commit.bind(b);
+        b.commit = async () => { const r = await cm(); ops.forEach(c => _usoContar('e', c)); if (ops.indexOf('novedades') >= 0) invalidarCacheDocs(); return r; };
+        return b;
+      };
+    }
+    { const gd = window._fb.getDocs, g1 = window._fb.getDoc, os = window._fb.onSnapshot;
+      window._fb.getDocs = async (q) => {
+        const sn = await gd(q);
+        let col = _usoColeccion(q);
+        if (sn.docs && sn.docs.length && sn.docs[0].ref) col = String(sn.docs[0].ref.path).split('/')[0];
+        _usoContar('l', col, Math.max(1, sn.size || 0));
+        return sn;
+      };
+      window._fb.getDoc = async (ref) => { const sn = await g1(ref); _usoContar('l', _usoColeccion(ref), 1); return sn; };
+      window._fb.onSnapshot = (ref, ...args) => {
+        const col = _usoColeccion(ref);
+        const i = args.findIndex(x => typeof x === 'function');
+        if (i >= 0) {
+          const cb = args[i];
+          args[i] = (sn) => { _usoContar('l', col, sn && typeof sn.docChanges === 'function' ? Math.max(1, sn.docChanges().length) : 1); return cb(sn); };
+        }
+        return os(ref, ...args);
+      };
+    }
 
     try {
       const result = await getRedirectResult(auth);
@@ -227,6 +559,8 @@ async function initFirebase() {
         iniciarSincronizacionReloj();
         await Promise.race([sincronizarRelojServidor(), new Promise(r => setTimeout(r, 4000))]);
         iniciarListenerMantenimiento();
+        iniciarMedidorUso();
+        iniciarPanelConsumo();
       } else {
         detenerListenersPropios();
         usuario = null;
@@ -1023,6 +1357,7 @@ const hideAll = () => ['vista-login','vista-novedades','vista-envios','vista-exi
 let vistaActual = null;
 
 function ir(v) {
+  window._usoContexto = String(v).replace('vista-', '');
   hideAll();
   const el = $(v); if (!el) return;
   el.style.display = v === 'vista-login' ? 'flex' : 'block';
@@ -5053,6 +5388,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     tab.addEventListener('click', () => {
       const tabName = tab.dataset.tab;
       if (!tabPermitido(tabName)) return; // defensa extra, el botón ya está oculto
+      window._usoContexto = 'Panel: ' + tabName;
       document.querySelectorAll('.admin-tab').forEach(t => t.classList.remove('active'));
       document.querySelectorAll('.admin-tab-content').forEach(c => c.style.display = 'none');
       tab.classList.add('active');
@@ -6484,23 +6820,57 @@ async function abrirCarpetaArea(area) {
   }
 }
 
-async function cargarAdmin() {
+/* ETAPA 2 (ahorro de lecturas): por defecto solo se descargan las entregas de los
+   últimos 120 días; el historial completo se carga con un botón. Además se
+   reutiliza lo ya descargado durante 3 minutos al volver a la pestaña. */
+const ADMIN_DIAS_RECIENTES = 120;
+let _adminCompleto = false, _adminTs = 0;
+
+function _avisoHistorialAdmin() {
+  let box = $('admin-aviso-historial');
+  if (!box) {
+    const ref = $('filtro-resultado');
+    if (!ref) return;
+    box = document.createElement('div');
+    box.id = 'admin-aviso-historial';
+    box.style.cssText = 'font-size:12px;margin:6px 0;padding:6px 10px;border-radius:6px;background:#8881';
+    ref.insertAdjacentElement('afterend', box);
+  }
+  box.innerHTML = _adminCompleto
+    ? '📚 Historial completo cargado. <button type="button" class="btn btn-outline" style="font-size:11px;padding:2px 8px" onclick="cargarAdmin(true)">↻ Actualizar (solo recientes)</button>'
+    : `🕒 Mostrando las entregas de los últimos ${ADMIN_DIAS_RECIENTES} días (para cuidar la cuota de Firebase). Los filtros, la exportación y el archivado solo ven lo cargado. <button type="button" class="btn btn-outline" style="font-size:11px;padding:2px 8px" onclick="cargarAdmin(true,true)">Cargar historial completo</button>`;
+}
+
+async function cargarAdmin(forzar = false, completo = false) {
+  completo = completo || (_adminCompleto && !forzar);
+  if (!forzar && docsAdmin.length && Date.now() - _adminTs < 3 * 60 * 1000 && (!completo || _adminCompleto)) {
+    renderAdmin(docsAdmin); _avisoHistorialAdmin();
+    return;
+  }
   $('tabla-body').innerHTML     = `<tr><td colspan="9" class="td-vacio">Cargando...</td></tr>`;
   $('admin-personas').innerHTML = `<p class="cargando-txt">Cargando...</p>`;
   docsAdmin = [];
   try {
-    const snap = await window._fb.getDocs(window._fb.collection(db,'entregas'));
+    let q = window._fb.collection(db,'entregas');
+    if (!completo) {
+      const desde = new Date(Date.now() - ADMIN_DIAS_RECIENTES * 86400000).toISOString();
+      q = window._fb.query(q, window._fb.where('timestamp', '>=', desde));
+    }
+    const snap = await window._fb.getDocs(q);
+    _adminCompleto = !!completo; _adminTs = Date.now();
     docsAdmin  = snap.docs
       .map(d => ({id:d.id,...d.data()}))
       .sort((a,b) => (b.timestamp||'').localeCompare(a.timestamp||''));
     poblarFiltroAnio(docsAdmin);
     renderAdmin(docsAdmin);
+    _avisoHistorialAdmin();
   } catch(e) {
     console.error('cargarAdmin error:', e);
     $('tabla-body').innerHTML = `<tr><td colspan="9" class="td-vacio" style="color:var(--red)">Error al cargar: ${e.message}</td></tr>`;
     toast('Error al cargar: '+e.message,'err');
   }
 }
+window.cargarAdmin = cargarAdmin;
 
 const POR_PAGINA_ENVIOS = 10;
 let personasCache = [];
@@ -6684,7 +7054,8 @@ function labelMes(ts) {
     { month:'long', year:'numeric', timeZone:'America/Guayaquil' });
 }
 
-function abrirModalArchivado() {
+async function abrirModalArchivado() {
+  if (!_adminCompleto) { toast('⏳ Cargando el historial completo para archivar…', 'ok'); await cargarAdmin(true, true); }
   const mesesMap = {};
   docsAdmin.forEach(d => {
     if (d.archivado || !d.storageURL) return;
@@ -6770,7 +7141,7 @@ async function confirmarArchivar(mes, docs) {
     $('arch-progreso-txt').textContent = `✓ ${p} registros archivados.`;
     $('arch-btn-archivar').textContent = '✓ Completado';
     setTimeout(async () => {
-      cerrarModalArchivado(); await cargarAdmin(); toast(`Mes archivado ✓`);
+      cerrarModalArchivado(); await cargarAdmin(true, _adminCompleto); toast(`Mes archivado ✓`);
     }, 2000);
   } catch(e) {
     toast('Error al archivar: '+e.message,'err');
@@ -7275,7 +7646,7 @@ async function analizarActualizacionAreas() {
     }
 
     cont.innerHTML = '⏳ Comparando contra la Base de Personal...';
-    const personalSnap = await window._fb.getDocs(window._fb.collection(db, 'personal'));
+    const personalSnap = await leerColeccionCacheada('personal');
     const base = new Map();
     personalSnap.docs.forEach(d => base.set(normalizarCodigoPersonal(d.data().codigo || d.id), { id: d.id, ...d.data() }));
 
@@ -7645,7 +8016,7 @@ let personalDirectorioCache = [];
 let personalPaginaActual = 1;
 const PERSONAL_POR_PAGINA = 20;
 
-async function cargarDirectorioPersonal() {
+async function cargarDirectorioPersonal(forzar = false) {
   // El panel de actualización de áreas y toda la gestión de la Base de
   // Personal (agregar, editar, cambio en lote) son exclusivos del admin
   const panelAreas = $('panel-actualizar-areas');
@@ -7660,13 +8031,24 @@ async function cargarDirectorioPersonal() {
 
   const cargando = $('personal-cargando');
   const cont = $('personal-tabla-container');
+  if (cont && !$('btn-actualizar-personal')) {
+    const b = document.createElement('button');
+    b.id = 'btn-actualizar-personal';
+    b.type = 'button';
+    b.className = 'btn btn-outline';
+    b.style.cssText = 'margin:0 0 8px 0;font-size:12px;padding:4px 10px';
+    b.textContent = '↻ Actualizar datos';
+    b.title = 'Vuelve a descargar la Base de Personal desde el servidor';
+    b.onclick = () => cargarDirectorioPersonal(true);
+    cont.parentNode.insertBefore(b, cont);
+  }
   hide('personal-paginacion');
   show('personal-cargando');
   cargando.style.display = 'block';
   hide('personal-tabla-container');
 
   try {
-    const snap = await window._fb.getDocs(window._fb.collection(db, 'personal'));
+    const snap = await leerColeccionCacheada('personal', forzar);
     // Las personas dadas de baja salen del directorio activo: el administrador las ve en «Bajas»
     personalDirectorioCache = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.estado !== 'baja');
     personalPaginaActual = 1;
@@ -8795,7 +9177,7 @@ async function cargarAccesos() {
 
   try {
     const [accesoSnapshot, permisosSnapshot, mapaPersonal, areasCatalogo] = await Promise.all([
-      window._fb.getDocs(window._fb.collection(db, 'accesos')),
+      leerColeccionCacheada('accesos'),
       window._fb.getDocs(window._fb.collection(db, 'permisos_panel')),
       obtenerMapaPersonal(),
       obtenerAreasNovedades(),
@@ -11131,7 +11513,7 @@ async function verificarAreasSinAsignar(prefix = 'resumen') {
 
   try {
     const [accesoSnapshot, areasCatalogo] = await Promise.all([
-      window._fb.getDocs(window._fb.collection(db, 'accesos')),
+      leerColeccionCacheada('accesos'),
       obtenerAreasNovedades(),
     ]);
 
@@ -11190,7 +11572,7 @@ async function cargarResumenGeneral(prefix = 'resumen') {
     await Promise.all(lote.map(async (area) => {
       try {
         const ref = window._fb.doc(db, 'novedades', area, periodo, 'datos');
-        const snap = await window._fb.getDoc(ref);
+        const snap = await leerDocCacheado(ref, 2 * 60 * 1000);
         if (!snap.exists()) return;
         const data = snap.data();
         const agentes = data.agentes || [];
@@ -11611,7 +11993,7 @@ async function bajaBuscarPersona() {
     if ((await codigosDeBajaSet()).has(norm)) { err.textContent = 'Esa persona ya está dada de baja.'; err.style.display = 'block'; return; }
     let lista = personalDirectorioCache;
     if (!lista.length) {
-      const snap = await window._fb.getDocs(window._fb.collection(db, 'personal'));
+      const snap = await leerColeccionCacheada('personal');
       lista = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     }
     const p = lista.find(x => _normCodigoAgente(x.codigo || x.id) === norm);
@@ -11790,7 +12172,7 @@ function situacionIntentos(f) {
 async function cargarContactosPorArea() {
   const mapa = new Map();
   try {
-    const snap = await window._fb.getDocs(window._fb.collection(db, 'accesos'));
+    const snap = await leerColeccionCacheada('accesos');
     snap.docs.forEach(d => {
       const a = d.data();
       if (a.estado === false) return;
