@@ -36,7 +36,7 @@ const GAS_MAILER_URL = 'https://script.google.com/macros/s/AKfycbxVjHN7-NeDy2e0m
 /* ── GAS Drive — Subida de archivos al Drive del administrador ──────────
    Pegue aquí la URL de implementación (termina en /exec) del script
    RCA-DriveUploader. Con esto los secretarios YA NO autorizan Drive. */
-const GAS_DRIVE_URL = 'PEGAR_AQUI_LA_URL_DEL_APPS_SCRIPT_RCA_DRIVEUPLOADER';
+const GAS_DRIVE_URL = 'https://script.google.com/macros/s/AKfycbz80tTYP2L_PQ1Jt9jSu0V_LBwMoTW7TGyqCmHRRJbjsAS0ZY3Z3IDVZTtat4t3_VOS/exec';
 
 /* ── Google Drive ────────────────────────────────────── */
 const GDRIVE_CONFIG = {
