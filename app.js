@@ -1,5 +1,11 @@
 /* ══════════════════════════════════════════════════════════
    PORTAL RCA (Registro y Control de Asistencia) — app.js  v1.0
+   Cambios v1.1:
+     • Envíos, informes y comprobantes se guardan en Drive mediante el Apps Script
+       RCA-DriveUploader (cuenta del administrador). Los secretarios ya no
+       autorizan el acceso a Drive, que Google bloqueaba.
+     • Backups y apertura de carpetas del panel siguen usando el permiso de
+       Drive de la cuenta administradora (obtenerTokenDrive).
    Cambios v5.5:
      • Fix real del mailer: payload enviado como parámetro GET (URL encoded)
      • GAS lee e.parameter.data en doPost/doGet — compatible con no-cors
@@ -26,6 +32,11 @@ const FIREBASE_CONFIG = {
 
 /* ── GAS Mailer — Notificaciones por correo ──────────── */
 const GAS_MAILER_URL = 'https://script.google.com/macros/s/AKfycbxVjHN7-NeDy2e0mhZ5RPIoqnUhzt86sW6v1HJlhmMaBtI-3PJlM2ZuSI1Wdvtf2jR8/exec';
+
+/* ── GAS Drive — Subida de archivos al Drive del administrador ──────────
+   Pegue aquí la URL de implementación (termina en /exec) del script
+   RCA-DriveUploader. Con esto los secretarios YA NO autorizan Drive. */
+const GAS_DRIVE_URL = 'PEGAR_AQUI_LA_URL_DEL_APPS_SCRIPT_RCA_DRIVEUPLOADER';
 
 /* ── Google Drive ────────────────────────────────────── */
 const GDRIVE_CONFIG = {
@@ -5477,49 +5488,123 @@ async function eliminarSiExiste(token, idCarpeta, nombre) {
 }
 
 /* ══════════════════════════════════
-   GOOGLE DRIVE — SUBIR ARCHIVO
+   GOOGLE DRIVE — SUBIR ARCHIVO (vía Apps Script del administrador)
+   El secretario NO autoriza nada de Drive: el script (que corre con la
+   cuenta del administrador) crea las carpetas GENERAL / MES AÑO / ÁREA y
+   abre la sesión de subida. El navegador sube el archivo directo a Drive;
+   si eso no es posible, lo reenvía por fragmentos a través del script.
 ══════════════════════════════════ */
-async function subirAGoogleDrive(archivo, nombreFinal, onProgress) {
-  const token = await obtenerTokenDrive();
-  const area  = $('area-select')?.value;
-  if (!area) throw new Error('No se seleccionó área');
-  const idSubcarpeta = await obtenerOCrearSubcarpeta(token, area);
-  onProgress(25);
+const GAS_DRIVE_CHUNK = 3 * 1024 * 1024;   // múltiplo de 256 KiB, exigido por Drive
+let _ultimaCarpetaAreaId = null;           // carpeta del área del último envío (para el correo)
 
-  await eliminarSiExiste(token, idSubcarpeta, nombreFinal);
-  onProgress(40);
+async function gasDrive(accion, datos) {
+  if (!GAS_DRIVE_URL || GAS_DRIVE_URL.indexOf('PEGAR_') === 0) {
+    throw new Error('El envío a Drive aún no está configurado. Avise al administrador.');
+  }
+  if (!auth || !auth.currentUser) throw new Error('Su sesión no está activa. Vuelva a ingresar.');
+  const idToken = await auth.currentUser.getIdToken();   // se renueva solo si venció
+  let resp;
+  try {
+    resp = await fetch(GAS_DRIVE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // evita el preflight de CORS
+      body: JSON.stringify({ accion, idToken, ...datos })
+    });
+  } catch (e) {
+    throw new Error('No hay conexión con el servidor de Drive. Revise su internet e intente de nuevo.');
+  }
+  let json;
+  try { json = JSON.parse(await resp.text()); }
+  catch (e) { throw new Error('El servidor de Drive devolvió una respuesta no válida. Avise al administrador.'); }
+  if (!json.ok) throw new Error(json.error || 'Error en el servidor de Drive');
+  return json;
+}
 
-  const ext = nombreFinal.split('.').pop();
-
+function putDirectoADrive(sessionUrl, archivo, mime, onProgress) {
   return new Promise((resolve, reject) => {
-    const metadata = {
-      name:     nombreFinal,
-      mimeType: archivo.type || mimeTypePorExtension(ext),
-      parents:  [idSubcarpeta]
-    };
-    const form = new FormData();
-    form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-    form.append('file', archivo);
-
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink');
-    xhr.setRequestHeader('Authorization', 'Bearer ' + token);
-    xhr.upload.onprogress = e => { if(e.lengthComputable) onProgress(Math.round(40 + (e.loaded/e.total)*50)); };
+    xhr.open('PUT', sessionUrl);
+    xhr.setRequestHeader('Content-Type', mime);
+    xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
     xhr.onload = () => {
-      if (xhr.status === 200) {
-        const resp = JSON.parse(xhr.responseText);
-        fetch(`https://www.googleapis.com/drive/v3/files/${resp.id}/permissions`, {
-          method: 'POST',
-          headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ role: 'reader', type: 'anyone' })
-        }).finally(() => resolve(`https://drive.google.com/file/d/${resp.id}/view`));
+      if (xhr.status === 200 || xhr.status === 201) {
+        try { resolve(JSON.parse(xhr.responseText).id); }
+        catch (e) { reject(new Error('Respuesta de Drive no válida')); }
       } else {
-        reject(new Error('HTTP ' + xhr.status + ': ' + xhr.responseText));
+        reject(new Error('Drive respondió HTTP ' + xhr.status));
       }
     };
-    xhr.onerror = () => reject(new Error('Error de red'));
-    xhr.send(form);
+    xhr.onerror = () => reject(new Error('Error de red al subir directo a Drive'));
+    xhr.send(archivo);
   });
+}
+
+function blobABase64(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload  = () => resolve(String(fr.result).split(',')[1] || '');
+    fr.onerror = () => reject(new Error('No se pudo leer el archivo'));
+    fr.readAsDataURL(blob);
+  });
+}
+
+async function subirPorFragmentos(sessionUrl, archivo, mime, onProgress) {
+  const total = archivo.size;
+  let inicio = 0, fileId = null;
+  while (inicio < total) {
+    const fin = Math.min(inicio + GAS_DRIVE_CHUNK, total) - 1;
+    const datos = await blobABase64(archivo.slice(inicio, fin + 1));
+    let intento = 0, r;
+    while (true) {
+      try { r = await gasDrive('chunk', { sessionUrl, inicio, fin, total, mime, datos }); break; }
+      catch (e) {
+        if (++intento >= 3) throw e;
+        await new Promise(res => setTimeout(res, 1500 * intento));
+      }
+    }
+    if (r.completo) fileId = r.fileId;
+    inicio = fin + 1;
+    onProgress(Math.round(inicio / total * 100));
+  }
+  if (!fileId) throw new Error('Drive no confirmó que el archivo se subió completo.');
+  return fileId;
+}
+
+/* tipo: 'archivo' (va a GENERAL/MES/ÁREA) o 'comprobante' (va a COMPROBANTES).
+   Devuelve { link, carpetaId }. */
+async function subirADriveViaScript(archivo, nombreFinal, { tipo = 'archivo', area = '', onProgress = () => {} } = {}) {
+  if (!archivo || !archivo.size) throw new Error(`El archivo "${nombreFinal}" está vacío.`);
+  const ext  = (nombreFinal.split('.').pop() || '').toLowerCase();
+  const mime = archivo.type || mimeTypePorExtension(ext);
+  const mesRep = obtenerMesReporte();
+  const mes = `${MESES_ES[mesRep.getMonth()]} ${mesRep.getFullYear()}`;
+  const datosBase = { tipo, area, mes, nombre: nombreFinal, mime, tamano: archivo.size };
+
+  onProgress(2);
+  let ini = await gasDrive('iniciar', datosBase);
+  onProgress(5);
+
+  let fileId;
+  const avance = p => onProgress(5 + Math.round(p * 0.9));
+  try {
+    fileId = await putDirectoADrive(ini.sessionUrl, archivo, mime, avance);
+  } catch (e) {
+    console.warn('Subida directa no disponible, se usa el reenvío por fragmentos:', e.message);
+    ini = await gasDrive('iniciar', datosBase);          // sesión nueva y limpia
+    fileId = await subirPorFragmentos(ini.sessionUrl, archivo, mime, avance);
+  }
+
+  const fin = await gasDrive('finalizar', { tipo, area, mes, nombre: nombreFinal, fileId, carpetaId: ini.carpetaId });
+  onProgress(100);
+  return { link: fin.link, carpetaId: fin.carpetaId };
+}
+
+async function subirAGoogleDrive(archivo, nombreFinal, onProgress) {
+  const area = $('area-select')?.value;
+  if (!area) throw new Error('No se seleccionó área');
+  const r = await subirADriveViaScript(archivo, nombreFinal, { tipo: 'archivo', area, onProgress });
+  _ultimaCarpetaAreaId = r.carpetaId;
+  return r.link;
 }
 
 /* ══════════════════════════════════
@@ -5978,86 +6063,34 @@ async function confirmarRestaurarBackup() {
 }
 
 /* ══════════════════════════════════
-   GOOGLE DRIVE — SUBIR PDF GENÉRICO
+   GOOGLE DRIVE — SUBIR PDF GENÉRICO (vía Apps Script del administrador)
 ══════════════════════════════════ */
 async function subirPDFaGoogleDrive(archivo, nombreFinal, onProgress) {
-  const token = await obtenerTokenDrive();
-  const area  = $('area-select')?.value;
+  const area = $('area-select')?.value;
   if (!area) throw new Error('No se seleccionó área');
-  const idSubcarpeta = await obtenerOCrearSubcarpeta(token, area);
-  if (onProgress) onProgress(25);
-
-  await eliminarSiExiste(token, idSubcarpeta, nombreFinal);
-  if (onProgress) onProgress(40);
-
-  return new Promise((resolve, reject) => {
-    const metadata = {
-      name:     nombreFinal,
-      mimeType: 'application/pdf',
-      parents:  [idSubcarpeta]
-    };
-    const form = new FormData();
-    form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-    form.append('file', archivo);
-
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink');
-    xhr.setRequestHeader('Authorization', 'Bearer ' + token);
-    xhr.upload.onprogress = e => { if(e.lengthComputable && onProgress) onProgress(Math.round(40 + (e.loaded/e.total)*50)); };
-    xhr.onload = () => {
-      if (xhr.status === 200) {
-        const resp = JSON.parse(xhr.responseText);
-        fetch(`https://www.googleapis.com/drive/v3/files/${resp.id}/permissions`, {
-          method: 'POST',
-          headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ role: 'reader', type: 'anyone' })
-        }).finally(() => resolve(`https://drive.google.com/file/d/${resp.id}/view`));
-      } else {
-        reject(new Error('HTTP ' + xhr.status + ': ' + xhr.responseText));
-      }
-    };
-    xhr.onerror = () => reject(new Error('Error de red'));
-    xhr.send(form);
-  });
+  const r = await subirADriveViaScript(archivo, nombreFinal, { tipo: 'archivo', area, onProgress });
+  _ultimaCarpetaAreaId = r.carpetaId;
+  return r.link;
 }
 
 /* ══════════════════════════════════
-   GOOGLE DRIVE — SUBIR COMPROBANTE PDF
+   GOOGLE DRIVE — SUBIR COMPROBANTE PDF (vía Apps Script del administrador)
 ══════════════════════════════════ */
 async function subirComprobantePDFaDrive(dataUrl, registro) {
   try {
-    const token    = await obtenerTokenDrive();
-    const base64   = dataUrl.split(',')[1];
+    const base64    = dataUrl.split(',')[1];
     const byteChars = atob(base64);
-    const bytes    = new Uint8Array(byteChars.length);
-    for (let i=0; i<byteChars.length; i++) bytes[i] = byteChars.charCodeAt(i);
-    const blob     = new Blob([bytes], { type: 'application/pdf' });
+    const bytes     = new Uint8Array(byteChars.length);
+    for (let i = 0; i < byteChars.length; i++) bytes[i] = byteChars.charCodeAt(i);
+    const blob      = new Blob([bytes], { type: 'application/pdf' });
 
-    const fecha    = new Date().toISOString().slice(0,10);
-    const nombre   = `COMPROBANTE_${registro}_${fecha}.pdf`;
-    const metadata = { name: nombre, mimeType: 'application/pdf', parents: [GDRIVE_CARPETA_COMPROBANTES] };
+    const fecha  = new Date().toISOString().slice(0, 10);
+    const nombre = `COMPROBANTE_${registro}_${fecha}.pdf`;
 
-    const form = new FormData();
-    form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-    form.append('file', blob, nombre);
-
-    const res = await fetch(
-      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
-      { method: 'POST', headers: { 'Authorization': 'Bearer ' + token }, body: form }
-    );
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-
-    await fetch(`https://www.googleapis.com/drive/v3/files/${data.id}/permissions`, {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role: 'reader', type: 'anyone' })
-    });
-
-    const link = `https://drive.google.com/file/d/${data.id}/view`;
-    console.log('✓ Comprobante PDF subido a Drive:', link);
-    return link;
-  } catch(e) {
+    const r = await subirADriveViaScript(blob, nombre, { tipo: 'comprobante' });
+    console.log('✓ Comprobante PDF subido a Drive:', r.link);
+    return r.link;
+  } catch (e) {
     console.warn('⚠️ No se pudo subir comprobante a Drive:', e.message);
     return null;
   }
@@ -6088,6 +6121,7 @@ async function enviarArchivo() {
   const nombreInformeFinal = `${nombreBase}_INFORME.pdf`;
   const nombreActaFinal    = actaSeleccionada ? `${nombreBase}_ATRASO.pdf` : null;
 
+  _ultimaCarpetaAreaId = null;
   const btn = $('btn-enviar');
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span> Subiendo...';
@@ -6194,11 +6228,7 @@ async function enviarArchivo() {
     setProgreso(93, 'Enviando correos de notificación...');
     try {
       /* Calcular el link de la carpeta real del área en Drive */
-      const _tokenMail = _driveTokenCache;
-      let _carpetaAreaId = null;
-      if (_tokenMail) {
-        try { _carpetaAreaId = await obtenerOCrearSubcarpeta(_tokenMail, areaVal); } catch(e) {}
-      }
+      const _carpetaAreaId = _ultimaCarpetaAreaId;
       const linkCarpetaArea = _carpetaAreaId
         ? `https://drive.google.com/drive/folders/${_carpetaAreaId}`
         : `https://drive.google.com/drive/folders/${GDRIVE_CARPETA_GENERAL}`;
