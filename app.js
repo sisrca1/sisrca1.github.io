@@ -6243,6 +6243,7 @@ async function subirComprobantePDFaDrive(dataUrl, registro) {
 /* ══════════════════════════════════
    ENVIAR ARCHIVO — FLUJO PRINCIPAL
 ══════════════════════════════════ */
+let _envioEnCurso = false;
 async function enviarArchivo() {
   if (!archivoSeleccionado) { toast('Seleccione un archivo (RAR, ZIP o PDF) primero','err'); return; }
   if (!informeSeleccionado) { toast('El Informe de Entrega PDF es obligatorio','err'); return; }
@@ -6265,6 +6266,9 @@ async function enviarArchivo() {
   const nombreInformeFinal = `${nombreBase}_INFORME.pdf`;
   const nombreActaFinal    = actaSeleccionada ? `${nombreBase}_ATRASO.pdf` : null;
 
+  if (_envioEnCurso) return;           // ya hay un envío en marcha: no se lanza otro
+  _envioEnCurso = true;
+  let pasoEnvio = 'preparando el envío';
   _ultimaCarpetaAreaId = null;
   const btn = $('btn-enviar');
   btn.disabled = true;
@@ -6278,11 +6282,13 @@ async function enviarArchivo() {
     const horaTexto  = ahora.toLocaleTimeString('es-EC',{timeZone:'America/Guayaquil',hour:'2-digit',minute:'2-digit',second:'2-digit'});
 
     /* 1. Subir archivo principal (RAR/ZIP/PDF) */
+    pasoEnvio = 'al subir el archivo principal';
     setProgreso(10, 'Subiendo archivo a Google Drive...');
     const storageURL = await subirAGoogleDrive(archivoSeleccionado, nombreArchivoFinal,
       p => setProgreso(10 + Math.round(p*0.20), `Subiendo archivo... ${Math.round(p)}%`));
 
     /* 2. Subir Informe de Entrega PDF (obligatorio) */
+    pasoEnvio = 'al subir el Informe de Entrega';
     setProgreso(35, 'Subiendo Informe de Entrega PDF...');
     const informeURL = await subirPDFaGoogleDrive(informeSeleccionado, nombreInformeFinal,
       p => setProgreso(35 + Math.round(p*0.15), `Subiendo Informe... ${Math.round(p)}%`));
@@ -6290,6 +6296,7 @@ async function enviarArchivo() {
     /* 3. Subir Acta PDF (si existe) */
     let actaURL = null;
     if (actaSeleccionada) {
+      pasoEnvio = 'al subir el Acta';
       setProgreso(55, 'Subiendo Acta PDF...');
       actaURL = await subirPDFaGoogleDrive(actaSeleccionada, nombreActaFinal,
         p => setProgreso(55 + Math.round(p*0.10), `Subiendo Acta... ${Math.round(p)}%`));
@@ -6298,6 +6305,7 @@ async function enviarArchivo() {
     const numRegistro = 'RCA-' + Date.now().toString(36).toUpperCase();
 
     /* 4. Generar comprobante PDF */
+    pasoEnvio = 'al generar el comprobante';
     setProgreso(68, 'Generando comprobante PDF...');
     const comprobanteDataUrl = await generarComprobantePDFComoURL({
       nombre:    usuario.nombre,
@@ -6323,6 +6331,7 @@ async function enviarArchivo() {
     }
 
     /* 6. Registrar en Firestore (con deduplicación por mes+área) */
+    pasoEnvio = 'al registrar el envío en el sistema (los archivos ya están en Drive)';
     setProgreso(88, 'Registrando en Firestore...');
     const { where, deleteDoc, doc: docRef } =
       await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js");
@@ -6404,9 +6413,11 @@ async function enviarArchivo() {
 
   } catch(err) {
     console.error(err);
-    toast('Error al subir: ' + (err?.message || 'Error desconocido'), 'err');
+    toast('Error ' + pasoEnvio + ': ' + (err?.message || 'Error desconocido'), 'err');
     $('progress-wrap').style.display = 'none';
     resetBtn();
+  } finally {
+    _envioEnCurso = false;
   }
 }
 
