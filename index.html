@@ -1365,6 +1365,34 @@
           <div id="preparar-mes-progreso" class="info-badge" style="display:none;margin-top:14px;"></div>
         </div>
 
+        <!-- Crear meses anteriores: registro retroactivo (solo administrador) -->
+        <div id="config-meses-anteriores" class="panel-white" style="display:none;padding:20px;margin-top:20px;border:2px solid var(--blue-m);">
+          <div class="sec-titulo">🕘 Crear meses anteriores</div>
+          <p style="font-size:12px;color:var(--txt2);margin-bottom:16px;">
+            Crea un mes <strong>ya pasado</strong> en una o en todas las áreas para registrar su información.
+            La nómina se toma del mes existente más cercano, con las novedades en blanco.
+            <strong>Los meses que ya existen no se tocan.</strong> Después, con un área elegida, use
+            “Abrir para registrar” para llenar los días.
+          </p>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;max-width:460px;">
+            <div class="form-field" style="margin-bottom:0;">
+              <label class="form-label">Mes</label>
+              <select id="pasado-mes" class="filtro-select"></select>
+            </div>
+            <div class="form-field" style="margin-bottom:0;">
+              <label class="form-label">Año</label>
+              <select id="pasado-anio" class="filtro-select"></select>
+            </div>
+          </div>
+          <div class="form-field" style="max-width:460px;margin-bottom:16px;">
+            <label class="form-label">Área</label>
+            <select id="pasado-area" class="filtro-select"></select>
+          </div>
+          <button class="btn-acc btn-acc-blue" id="btn-crear-mes-pasado" onclick="crearMesesAnteriores()">🕘 Crear mes</button>
+          <button class="btn-acc" onclick="abrirMesPasadoParaRegistrar()" style="margin-left:8px;">📝 Abrir para registrar</button>
+          <div id="pasado-progreso" class="info-badge" style="display:none;margin-top:14px;"></div>
+        </div>
+
         <!-- Modo Mantenimiento: bloquea el sistema a todos menos al admin -->
         <div class="panel-white" id="mant-card" style="margin-top:20px;padding:20px;border:2px solid var(--gold, #b8860b);">
           <div class="sec-titulo">🚧 Modo Mantenimiento</div>
@@ -2375,6 +2403,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261202b"></script>
+<script type="module" src="app.js?v=20261203a"></script>
 </body>
 </html>

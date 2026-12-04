@@ -3842,6 +3842,11 @@ async function cargarConfigPanel() {
     secPreparar.style.display = esAdmin() ? 'block' : 'none';
     if (esAdmin()) poblarSelectoresPrepararMes();
   }
+  const secPasados = $('config-meses-anteriores');
+  if (secPasados) {
+    secPasados.style.display = esAdmin() ? 'block' : 'none';
+    if (esAdmin()) poblarSelectoresMesesAnteriores();
+  }
 
   actualizarResumenConfigCierre();
   actualizarResumenModoLlenado();
@@ -4035,6 +4040,213 @@ async function prepararMesEnTodasLasAreas() {
     toast('❌ Error preparando el mes: ' + e.message, 'err');
   } finally {
     if (btn) { btn.disabled = false; btn.style.opacity = ''; }
+  }
+}
+
+/* ═════════════════════════════════════════
+   CREAR MESES ANTERIORES (solo administrador)
+   Crea, en una o en todas las áreas, un mes PASADO que no existe, para poder
+   registrar su información retroactivamente. Nunca sobrescribe un mes que ya
+   existe. La nómina se toma del mes existente más cercano del área (primero
+   hacia adelante, luego hacia atrás), con las novedades en blanco.
+═════════════════════════════════════════ */
+
+function periodoEsPasado(periodo) {
+  return periodo < obtenerFechaParts().periodo; // 'YYYY-MM' se ordena como texto
+}
+
+function desplazarPeriodo(periodo, delta) {
+  const [a, m] = periodo.split('-').map(Number);
+  const d = new Date(a, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+async function poblarSelectoresMesesAnteriores() {
+  const selMes  = $('pasado-mes');
+  const selAnio = $('pasado-anio');
+  const selArea = $('pasado-area');
+  if (!selMes || !selAnio || !selArea) return;
+
+  if (selMes.options.length === 0) {
+    ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
+      .forEach((m, i) => {
+        const opt = document.createElement('option');
+        opt.value = String(i + 1).padStart(2, '0');
+        opt.textContent = m;
+        selMes.appendChild(opt);
+      });
+    selMes.value = obtenerPeriodoAnterior(obtenerFechaParts().periodo).split('-')[1];
+  }
+  if (selAnio.options.length === 0) {
+    const anioActual = new Date().getFullYear();
+    for (let a = anioActual - 3; a <= anioActual; a++) {
+      const opt = document.createElement('option');
+      opt.value = String(a);
+      opt.textContent = String(a);
+      selAnio.appendChild(opt);
+    }
+    selAnio.value = obtenerPeriodoAnterior(obtenerFechaParts().periodo).split('-')[0];
+  }
+  if (selArea.options.length === 0) {
+    const areas = await obtenerAreasNovedades();
+    const optTodas = document.createElement('option');
+    optTodas.value = '';
+    optTodas.textContent = '— Todas las áreas —';
+    selArea.appendChild(optTodas);
+    areas.forEach(a => {
+      const opt = document.createElement('option');
+      opt.value = a;
+      opt.textContent = a;
+      selArea.appendChild(opt);
+    });
+  }
+}
+
+// Busca la nómina más cercana al período pedido: hasta 12 meses hacia adelante
+// (sin pasar del mes en curso) y, si no hay, hasta 12 hacia atrás.
+async function buscarNominaParaMesPasado(area, periodo) {
+  const actual = obtenerFechaParts().periodo;
+  for (let i = 1; i <= 12; i++) {
+    const p = desplazarPeriodo(periodo, i);
+    if (p > actual) break;
+    const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', area, p, 'datos'));
+    if (snap.exists() && (snap.data().agentes || []).length) return { snap, origen: p };
+  }
+  for (let i = 1; i <= 12; i++) {
+    const p = desplazarPeriodo(periodo, -i);
+    const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', area, p, 'datos'));
+    if (snap.exists() && (snap.data().agentes || []).length) return { snap, origen: p };
+  }
+  return null;
+}
+
+async function crearMesPasadoEnArea(area, periodo) {
+  const ref = window._fb.doc(db, 'novedades', area, periodo, 'datos');
+  const existente = await window._fb.getDoc(ref);
+  if (existente.exists()) return { estado: 'existia' };
+
+  const hallado = await buscarNominaParaMesPasado(area, periodo);
+  const agentes = hallado ? arrastrarNominaMesAnterior(hallado.snap) : [];
+
+  const estructura = {
+    agentes,
+    estado: 'activo',
+    diasBloqueados: [],
+    diasDesbloqueados: [],
+    diasNoCompletados: Array.from({length: 31}, (_, i) => i + 1),
+    creadoRetroactivo: true,
+    fechaCreacion: new Date(),
+    ultimaModificacion: new Date()
+  };
+  if (hallado && agentes.length) estructura.nominaArrastradaDe = hallado.origen;
+  await window._fb.setDoc(ref, estructura);
+  return { estado: agentes.length ? 'creada' : 'vacia', origen: hallado ? hallado.origen : null };
+}
+
+function leerSeleccionMesPasado() {
+  const mes  = $('pasado-mes')?.value;
+  const anio = $('pasado-anio')?.value;
+  const area = $('pasado-area')?.value || '';
+  if (!mes || !anio) { toast('❌ Elija mes y año', 'err'); return null; }
+  const periodo = `${anio}-${mes}`;
+  if (!periodoEsPasado(periodo)) {
+    toast('❌ Solo se pueden crear meses anteriores al mes en curso', 'err');
+    return null;
+  }
+  return { periodo, area, nombre: `${obtenerNombreMes(mes)} ${anio}` };
+}
+
+async function crearMesesAnteriores() {
+  if (!esAdmin()) { toast('❌ Solo el administrador puede crear meses anteriores', 'err'); return; }
+  const sel = leerSeleccionMesPasado();
+  if (!sel) return;
+  const { periodo, area, nombre } = sel;
+
+  const areas = area ? [area] : await obtenerAreasNovedades();
+  if (!areas.length) { toast('❌ No hay áreas en el catálogo', 'err'); return; }
+
+  const ok = await confirmarAccion(
+    `Se creará ${nombre} ${area ? `en el área "${area}"` : `en las ${areas.length} áreas del catálogo que aún no lo tengan`}, ` +
+    `con la nómina del mes existente más cercano y las novedades en blanco.\n\n` +
+    `Los meses que ya existen NO se modifican. La nómina de un mes antiguo puede no coincidir exactamente con la real de esa fecha.\n\n¿Confirma?`,
+    'Crear mes anterior'
+  );
+  if (!ok) return;
+
+  const btn  = $('btn-crear-mes-pasado');
+  const prog = $('pasado-progreso');
+  if (btn) { btn.disabled = true; btn.style.opacity = '0.6'; }
+  if (prog) { prog.style.display = 'block'; prog.textContent = 'Creando...'; }
+
+  const resumen = { creadas: 0, existian: 0, vacias: 0, errores: 0 };
+  try {
+    const lote = 10;
+    for (let i = 0; i < areas.length; i += lote) {
+      await Promise.all(areas.slice(i, i + lote).map(async a => {
+        try {
+          const r = await crearMesPasadoEnArea(a, periodo);
+          if (r.estado === 'existia') resumen.existian++;
+          else if (r.estado === 'creada') resumen.creadas++;
+          else resumen.vacias++;
+        } catch (e) {
+          console.error(`Error creando ${periodo} en ${a}:`, e);
+          resumen.errores++;
+        }
+      }));
+      if (prog) prog.textContent = `⏳ Revisando áreas... ${Math.min(i + lote, areas.length)} / ${areas.length}`;
+    }
+
+    await registrarEnAuditoria(
+      'crear_mes_anterior', area || null, usuario.email, null, periodo,
+      { ...resumen, areasRevisadas: areas.length },
+      `Creación retroactiva de ${nombre}: ${resumen.creadas} con nómina, ${resumen.vacias} vacías, ` +
+      `${resumen.existian} ya existían` + (resumen.errores ? `, ${resumen.errores} con error` : '')
+    );
+
+    if (prog) {
+      prog.innerHTML =
+        `✅ <strong>${nombre} procesado.</strong><br>` +
+        `• ${resumen.creadas} área(s) creadas con nómina<br>` +
+        `• ${resumen.existian} ya tenían el mes (no se tocaron)<br>` +
+        `• ${resumen.vacias} quedaron vacías: no se halló ningún mes con nómina cercano` +
+        (resumen.errores ? `<br>• ⚠️ ${resumen.errores} con error (revise la consola)` : '') +
+        (area ? `<br><br>Pulse <strong>“Abrir para registrar”</strong> para llenar la información.` : '');
+    }
+    toast(`✅ ${nombre}: ${resumen.creadas} área(s) creadas`, 'ok');
+  } catch (e) {
+    console.error(e);
+    if (prog) prog.textContent = '❌ Error: ' + e.message;
+    toast('❌ Error: ' + e.message, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.style.opacity = ''; }
+  }
+}
+
+// Abre un mes pasado de UN área en el panel de cierre (el administrador tiene
+// todos los días habilitados) para registrar o corregir la información.
+async function abrirMesPasadoParaRegistrar() {
+  if (!esAdmin()) { toast('❌ Solo el administrador puede hacerlo', 'err'); return; }
+  const sel = leerSeleccionMesPasado();
+  if (!sel) return;
+  if (!sel.area) { toast('❌ Elija un área concreta para abrir el mes', 'err'); return; }
+
+  try {
+    const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', sel.area, sel.periodo, 'datos'));
+    if (!snap.exists()) {
+      toast(`❌ ${sel.nombre} no existe en esa área. Primero pulse “Crear mes”.`, 'err');
+      return;
+    }
+    areaActual = sel.area;
+    ir('vista-novedades');
+    await cargarNovedadesActuales();
+    const cfg = await obtenerConfigCierre();
+    mostrarCierreMes(sel.area, sel.periodo, snap.data(), false, cfg);
+    const c = $('cierre-mes-container');
+    if (c && c.scrollIntoView) c.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    toast(`📝 ${sel.nombre} — ${sel.area}: haga clic en una celda para registrar`, 'ok');
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error: ' + e.message, 'err');
   }
 }
 
@@ -9807,6 +10019,7 @@ const ACCIONES_AUDITORIA = [
     { v: 'combinar_duplicados',           l: 'Combinar duplicados' },
     { v: 'cerrar_mes',                    l: 'Cerrar mes' },
     { v: 'preparar_mes',                  l: 'Preparar mes en todas las áreas' },
+    { v: 'crear_mes_anterior',            l: 'Crear mes anterior (retroactivo)' },
   ]},
   { grupo: 'Desbloqueos', items: [
     { v: 'aprobar_desbloqueo',            l: 'Aprobar desbloqueo' },
@@ -12628,6 +12841,8 @@ window.verificarAreasSinAsignar     = verificarAreasSinAsignar;
 window.cargarConfigPanel            = cargarConfigPanel;
 window.guardarConfigCierre          = guardarConfigCierre;
 window.prepararMesEnTodasLasAreas   = prepararMesEnTodasLasAreas;
+window.crearMesesAnteriores         = crearMesesAnteriores;
+window.abrirMesPasadoParaRegistrar  = abrirMesPasadoParaRegistrar;
 window.restaurarConfigCierrePorDefecto = restaurarConfigCierrePorDefecto;
 window.actualizarResumenConfigCierre = actualizarResumenConfigCierre;
 window.actualizarResumenModoLlenado = actualizarResumenModoLlenado;
