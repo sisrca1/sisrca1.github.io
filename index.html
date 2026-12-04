@@ -1386,7 +1386,11 @@
           </div>
           <div class="form-field" style="max-width:460px;margin-bottom:16px;">
             <label class="form-label">Área</label>
-            <select id="pasado-area" class="filtro-select"></select>
+            <div style="position:relative;">
+              <input type="text" id="pasado-area" class="form-select" autocomplete="off"
+                     placeholder="Escriba para buscar un área..." style="width:100%;">
+              <div id="pasado-area-lista" style="display:none;position:absolute;top:100%;left:0;right:0;margin-top:4px;background:var(--white);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shl);max-height:240px;overflow-y:auto;z-index:600;"></div>
+            </div>
           </div>
           <button class="btn-acc btn-acc-blue" id="btn-crear-mes-pasado" onclick="crearMesesAnteriores()">🕘 Crear mes</button>
           <button class="btn-acc" onclick="abrirMesPasadoParaRegistrar()" style="margin-left:8px;">📝 Abrir para registrar</button>
@@ -2403,6 +2407,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261203a"></script>
+<script type="module" src="app.js?v=20261203b"></script>
 </body>
 </html>

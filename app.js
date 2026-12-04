@@ -4061,11 +4061,13 @@ function desplazarPeriodo(periodo, delta) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
+const AREA_TODAS_PASADO = '— Todas las áreas —';
+let comboboxAreaPasado = null;
+
 async function poblarSelectoresMesesAnteriores() {
   const selMes  = $('pasado-mes');
   const selAnio = $('pasado-anio');
-  const selArea = $('pasado-area');
-  if (!selMes || !selAnio || !selArea) return;
+  if (!selMes || !selAnio) return;
 
   if (selMes.options.length === 0) {
     ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
@@ -4087,18 +4089,14 @@ async function poblarSelectoresMesesAnteriores() {
     }
     selAnio.value = obtenerPeriodoAnterior(obtenerFechaParts().periodo).split('-')[0];
   }
-  if (selArea.options.length === 0) {
+  if (!comboboxAreaPasado) {
     const areas = await obtenerAreasNovedades();
-    const optTodas = document.createElement('option');
-    optTodas.value = '';
-    optTodas.textContent = '— Todas las áreas —';
-    selArea.appendChild(optTodas);
-    areas.forEach(a => {
-      const opt = document.createElement('option');
-      opt.value = a;
-      opt.textContent = a;
-      selArea.appendChild(opt);
+    comboboxAreaPasado = crearComboboxArea({
+      inputId: 'pasado-area',
+      listaId: 'pasado-area-lista',
+      onSeleccionar: () => {}
     });
+    if (comboboxAreaPasado) comboboxAreaPasado.actualizar([AREA_TODAS_PASADO, ...areas], AREA_TODAS_PASADO);
   }
 }
 
@@ -4146,7 +4144,8 @@ async function crearMesPasadoEnArea(area, periodo) {
 function leerSeleccionMesPasado() {
   const mes  = $('pasado-mes')?.value;
   const anio = $('pasado-anio')?.value;
-  const area = $('pasado-area')?.value || '';
+  const areaTxt = ($('pasado-area')?.value || '').trim();
+  const area = areaTxt === AREA_TODAS_PASADO ? '' : areaTxt;
   if (!mes || !anio) { toast('❌ Elija mes y año', 'err'); return null; }
   const periodo = `${anio}-${mes}`;
   if (!periodoEsPasado(periodo)) {
