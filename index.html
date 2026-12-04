@@ -689,6 +689,36 @@
         </div>
       </div>
 
+      <div class="sec-titulo">📋 Registro de envíos por mes</div>
+      <div class="panel-white" style="margin-bottom:20px;padding:16px 20px;">
+        <p style="font-size:12px;color:var(--txt2);margin-bottom:12px;">
+          Elija el <strong>mes reportado</strong> para ver qué áreas enviaron, quién, cuándo, y cuáles faltan.
+          Solo considera los envíos cargados en esta pestaña (los más recientes; use «Cargar historial completo» si necesita meses antiguos).
+        </p>
+        <div class="filtros-grid">
+          <div class="filtro-campo"><label>Mes reportado</label><select id="reg-env-mes" class="filtro-select" onchange="renderRegistroEnvios()"></select></div>
+          <div class="filtro-campo"><label>Año</label><select id="reg-env-anio" class="filtro-select" onchange="renderRegistroEnvios()"></select></div>
+          <div class="filtro-campo"><label>Mostrar</label>
+            <select id="reg-env-estado" class="filtro-select" onchange="pintarRegistroEnvios()">
+              <option value="">Todas las áreas</option>
+              <option value="enviaron">Solo las que enviaron</option>
+              <option value="faltan">Solo las que faltan</option>
+              <option value="tardios">Solo tardíos</option>
+            </select></div>
+          <div class="filtro-campo"><label>Buscar</label><input id="reg-env-buscar" type="text" placeholder="Área, nombre o correo..." class="filtro-input" oninput="pintarRegistroEnvios()"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0;flex-wrap:wrap;gap:8px;">
+          <span id="reg-env-resumen" class="filtro-resultado"></span>
+          <button class="btn-acc btn-acc-green" onclick="exportarRegistroEnvios()" data-permiso="envios_exportar">Exportar registro</button>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>#</th><th>Área</th><th>Estado</th><th>Quién envió</th><th>Fecha</th><th>Hora</th><th>Envíos</th></tr></thead>
+            <tbody id="reg-env-tabla"><tr><td colspan="7" class="td-vacio">Cargando...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="sec-titulo">Quiénes enviaron archivos</div>
       <div class="panel-white" style="margin-bottom:20px">
         <div style="padding:16px 20px 4px;">
@@ -2407,6 +2437,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261203b"></script>
+<script type="module" src="app.js?v=20261204a"></script>
 </body>
 </html>

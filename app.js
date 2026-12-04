@@ -6930,7 +6930,160 @@ function renderAdmin(docs) {
   renderizarArchivosPagina();
 
   $('filtro-resultado').textContent = `${docs.length} registro${docs.length!==1?'s':''} encontrado${docs.length!==1?'s':''}`;
+  renderRegistroEnvios();
 }
+
+/* ══════════════════════════════════
+   REGISTRO DE ENVÍOS POR MES
+   Para el mes reportado elegido, muestra por área si se envió, quién, cuándo
+   y si fue tardío; y cuáles áreas faltan. Se arma con los envíos que la
+   pestaña ya tiene cargados (sin lecturas extra de Firestore).
+   El mes reportado es el anterior al mes en que se envió (igual que
+   obtenerMesReporte al enviar).
+══════════════════════════════════ */
+let _regEnviosFilas = [];
+let _regEnviosAreasCache = null;
+
+function _escRegEnv(t) {
+  return String(t == null ? '' : t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+// Fecha local de Guayaquil (UTC-5, sin horario de verano) de un timestamp ISO
+function _fechaLocalEnvio(ts) {
+  const d = new Date(new Date(ts).getTime() - 5 * 3600000);
+  return { anio: d.getUTCFullYear(), mes: d.getUTCMonth() + 1, dia: d.getUTCDate() };
+}
+
+function _periodoReportadoDeEnvio(ts) {
+  const f = _fechaLocalEnvio(ts);
+  const m = f.mes - 1;
+  return m === 0 ? `${f.anio - 1}-12` : `${f.anio}-${String(m).padStart(2, '0')}`;
+}
+
+function poblarSelectoresRegistroEnvios() {
+  const selMes = $('reg-env-mes'), selAnio = $('reg-env-anio');
+  if (!selMes || !selAnio || selMes.options.length) return;
+  ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
+    .forEach((m, i) => {
+      const o = document.createElement('option');
+      o.value = String(i + 1).padStart(2, '0'); o.textContent = m; selMes.appendChild(o);
+    });
+  const anioActual = new Date().getFullYear();
+  for (let a = anioActual - 2; a <= anioActual; a++) {
+    const o = document.createElement('option'); o.value = String(a); o.textContent = String(a); selAnio.appendChild(o);
+  }
+  const ant = obtenerPeriodoAnterior(obtenerFechaParts().periodo).split('-');
+  selAnio.value = ant[0]; selMes.value = ant[1];
+}
+
+async function renderRegistroEnvios() {
+  const cont = $('reg-env-tabla');
+  if (!cont) return;
+  poblarSelectoresRegistroEnvios();
+  const mes = $('reg-env-mes')?.value, anio = $('reg-env-anio')?.value;
+  if (!mes || !anio) return;
+  const periodo = `${anio}-${mes}`;
+
+  try {
+    if (!_regEnviosAreasCache) _regEnviosAreasCache = await obtenerAreasNovedades();
+  } catch (e) { _regEnviosAreasCache = []; }
+  const catalogo = _regEnviosAreasCache || [];
+
+  // Envíos de ese mes reportado, agrupados por área
+  const porArea = {};
+  (docsAdmin || []).forEach(d => {
+    if (!d.timestamp || !d.area) return;
+    if (_periodoReportadoDeEnvio(d.timestamp) !== periodo) return;
+    (porArea[d.area] = porArea[d.area] || []).push(d);
+  });
+
+  const limite = diaLimiteInformeEntrega();
+  const areas = [...new Set([...catalogo, ...Object.keys(porArea)])].sort((a, b) => a.localeCompare(b, 'es'));
+  _regEnviosFilas = areas.map(area => {
+    const envios = (porArea[area] || []).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    const ult = envios[0];
+    return {
+      area,
+      enviado: !!ult,
+      cantidad: envios.length,
+      nombre: ult ? (ult.nombre || '') : '',
+      email: ult ? (ult.email || '') : '',
+      fecha: ult ? ult.fechaTexto : '',
+      hora: ult ? ult.horaTexto : '',
+      tardio: ult ? _fechaLocalEnvio(ult.timestamp).dia > limite : false,
+      url: ult ? (ult.storageURL || '') : ''
+    };
+  });
+
+  pintarRegistroEnvios();
+}
+
+function _filasRegistroEnviosFiltradas() {
+  const est = $('reg-env-estado')?.value || '';
+  const txt = ($('reg-env-buscar')?.value || '').trim().toLowerCase();
+  return _regEnviosFilas.filter(f => {
+    if (est === 'enviaron' && !f.enviado) return false;
+    if (est === 'faltan' && f.enviado) return false;
+    if (est === 'tardios' && !(f.enviado && f.tardio)) return false;
+    if (txt && !(`${f.area} ${f.nombre} ${f.email}`.toLowerCase().includes(txt))) return false;
+    return true;
+  });
+}
+
+function pintarRegistroEnvios() {
+  const cont = $('reg-env-tabla'), res = $('reg-env-resumen');
+  if (!cont) return;
+  const total = _regEnviosFilas.length;
+  const enviaron = _regEnviosFilas.filter(f => f.enviado).length;
+  const tardios = _regEnviosFilas.filter(f => f.enviado && f.tardio).length;
+  if (res) res.innerHTML =
+    `<strong>${enviaron}</strong> de ${total} áreas enviaron · <strong>${total - enviaron}</strong> faltan` +
+    (tardios ? ` · ${tardios} tardío(s)` : '');
+
+  const filas = _filasRegistroEnviosFiltradas();
+  cont.innerHTML = filas.length ? filas.map((f, i) => `
+    <tr>
+      <td class="td-n">${i + 1}</td>
+      <td><span class="badge-area">${_escRegEnv(f.area)}</span></td>
+      <td>${f.enviado
+        ? (f.tardio ? '<span class="badge-archivado">Enviado · tardío</span>' : '<span class="badge-activo">Enviado</span>')
+        : '<span style="color:var(--red);font-weight:600;">Falta</span>'}</td>
+      <td>${f.enviado ? `<div class="td-nombre">${_escRegEnv(f.nombre) || '—'}</div><div class="td-email">${_escRegEnv(f.email)}</div>` : '<span style="color:#9ca3af">—</span>'}</td>
+      <td class="td-fecha">${_escRegEnv(f.fecha) || '—'}</td>
+      <td class="td-hora">${_escRegEnv(f.hora) || '—'}</td>
+      <td>${f.cantidad > 1 ? f.cantidad + ' envíos' : (f.enviado ? '1' : '—')}</td>
+    </tr>`).join('')
+    : `<tr><td colspan="7" class="td-vacio">Sin resultados</td></tr>`;
+}
+
+async function exportarRegistroEnvios() {
+  const filas = _filasRegistroEnviosFiltradas();
+  if (!filas.length) { toast('No hay filas para exportar', 'err'); return; }
+  if (!window.XLSX) {
+    await new Promise((res, rej) => {
+      const sc = document.createElement('script');
+      sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+      sc.onload = res; sc.onerror = rej; document.head.appendChild(sc);
+    });
+  }
+  const periodo = `${$('reg-env-anio').value}-${$('reg-env-mes').value}`;
+  const data = filas.map((f, i) => ({
+    '#': i + 1, 'Área': f.area,
+    'Estado': f.enviado ? (f.tardio ? 'Enviado (tardío)' : 'Enviado') : 'Falta',
+    'Quién envió': f.nombre || '—', 'Correo': f.email || '—',
+    'Fecha': f.fecha || '—', 'Hora': f.hora || '—',
+    'Envíos': f.cantidad, 'Link Drive': f.url || '—'
+  }));
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(data);
+  ws['!cols'] = [{wch:4},{wch:26},{wch:18},{wch:28},{wch:34},{wch:22},{wch:14},{wch:8},{wch:50}];
+  XLSX.utils.book_append_sheet(wb, ws, 'Registro de envíos');
+  XLSX.writeFile(wb, `registro_envios_${periodo}.xlsx`);
+  toast('Registro exportado ✓');
+}
+window.renderRegistroEnvios = renderRegistroEnvios;
+window.pintarRegistroEnvios = pintarRegistroEnvios;
+window.exportarRegistroEnvios = exportarRegistroEnvios;
 
 function renderizarControlesPaginacion(contenedorId, totalItems, paginaActual, funcCambiarPagina) {
   const totalPaginas = Math.max(1, Math.ceil(totalItems / POR_PAGINA_ENVIOS));
