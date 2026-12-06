@@ -3842,6 +3842,11 @@ async function cargarConfigPanel() {
     secPreparar.style.display = esAdmin() ? 'block' : 'none';
     if (esAdmin()) poblarSelectoresPrepararMes();
   }
+  const secExenc = $('config-exencion-atraso');
+  if (secExenc) {
+    secExenc.style.display = esAdmin() ? 'block' : 'none';
+    if (esAdmin()) iniciarPanelExencionAtraso();
+  }
   const secPasados = $('config-meses-anteriores');
   if (secPasados) {
     secPasados.style.display = esAdmin() ? 'block' : 'none';
@@ -4243,6 +4248,116 @@ async function abrirMesPasadoParaRegistrar() {
     const c = $('cierre-mes-container');
     if (c && c.scrollIntoView) c.scrollIntoView({ behavior: 'smooth', block: 'start' });
     toast(`📝 ${sel.nombre} — ${sel.area}: haga clic en una celda para registrar`, 'ok');
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error: ' + e.message, 'err');
+  }
+}
+
+/* ═════════════════════════════════════════
+   PANEL: Excepción del Informe de Atraso (solo administrador)
+═════════════════════════════════════════ */
+let exaPendientes = [];          // áreas elegidas, aún sin aplicar
+let comboboxExencion = null;
+
+async function iniciarPanelExencionAtraso() {
+  const areas = await obtenerAreasNovedades();
+  if (!comboboxExencion) {
+    comboboxExencion = crearComboboxArea({
+      inputId: 'exa-area', listaId: 'exa-area-lista',
+      onSeleccionar: (a) => { agregarAreaExencion(a); }
+    });
+  }
+  if (comboboxExencion) comboboxExencion.actualizar(areas, '');
+  const f = $('exa-fecha');
+  if (f && !f.value) f.min = fechaHoyISO();
+  await cargarExencionesAtraso(true);
+  renderizarPanelExencion();
+}
+
+function agregarAreaExencion(area) {
+  if (area && !exaPendientes.some(a => _claveAreaExencion(a) === _claveAreaExencion(area))) exaPendientes.push(area);
+  const inp = $('exa-area'); if (inp) inp.value = '';
+  renderizarPanelExencion();
+}
+
+function quitarAreaPendienteExencion(i) { exaPendientes.splice(i, 1); renderizarPanelExencion(); }
+
+function fechaLegibleISO(iso) { const [a, m, d] = String(iso).split('-'); return `${d}/${m}/${a}`; }
+
+function renderizarPanelExencion() {
+  const pend = $('exa-pendientes');
+  if (pend) pend.innerHTML = exaPendientes.length
+    ? exaPendientes.map((a, i) => `<span class="llm-badge" style="color:#1d4ed8;background:#1d4ed822;margin:0 6px 6px 0;">${mantEsc(a)} <a href="#" onclick="quitarAreaPendienteExencion(${i});return false;" style="margin-left:4px;color:#dc2626;text-decoration:none;">✕</a></span>`).join('')
+    : '<span style="font-size:12px;color:var(--txt3);">Aún no eligió ninguna área. Búsquela arriba y haga clic para agregarla.</span>';
+
+  const lista = $('exa-vigentes');
+  if (!lista) return;
+  const hoy = fechaHoyISO();
+  const reglas = [...exencionesAtraso].sort((x, y) => String(x.area).localeCompare(String(y.area), 'es'));
+  lista.innerHTML = reglas.length
+    ? `<table class="llm-tabla"><thead><tr><th>Área</th><th>Sin informe de atraso hasta</th><th>Estado</th><th>Habilitado por</th><th></th></tr></thead><tbody>` +
+      reglas.map(r => {
+        const vigente = r.hasta >= hoy;
+        return `<tr><td>${mantEsc(r.area)}</td><td>${fechaLegibleISO(r.hasta)}</td>
+          <td>${vigente ? '<span class="llm-badge" style="color:#16a34a;background:#16a34a22">VIGENTE</span>' : '<span class="llm-badge" style="color:#64748b;background:#64748b22">VENCIDA</span>'}</td>
+          <td>${mantEsc(r.por || '')}</td>
+          <td><button type="button" class="btn-acc btn-acc-ghost" onclick="quitarExencionAtraso(decodeURIComponent('${encodeURIComponent(r.area)}'))">Quitar</button></td></tr>`;
+      }).join('') + '</tbody></table>'
+    : '<span style="font-size:12px;color:var(--txt3);">No hay excepciones registradas.</span>';
+}
+
+async function _guardarExencionesAtraso(reglas) {
+  await window._fb.setDoc(window._fb.doc(db, 'sistema', 'exencion_atraso'), {
+    reglas, actualizadoPor: usuario.email, fechaActualizacion: new Date()
+  });
+  exencionesAtraso = reglas;
+  _exencionesAtrasoTs = Date.now();
+}
+
+async function aplicarExencionAtraso() {
+  if (!esAdmin()) { toast('❌ Solo el administrador puede hacerlo', 'err'); return; }
+  const hasta = $('exa-fecha')?.value;
+  if (!exaPendientes.length) { toast('❌ Elija al menos un área', 'err'); return; }
+  if (!hasta) { toast('❌ Indique hasta qué fecha puede enviar sin Informe de Atraso', 'err'); return; }
+  if (hasta < fechaHoyISO()) { toast('❌ La fecha no puede ser anterior a hoy', 'err'); return; }
+
+  const ok = await confirmarAccion(
+    `Las ${exaPendientes.length} área(s) elegidas podrán enviar SIN Informe de Atraso hasta el ${fechaLegibleISO(hasta)} (inclusive), ` +
+    `y su envío se considerará a tiempo. Pasada esa fecha vuelve la regla normal.\n\n${exaPendientes.join('\n')}\n\n¿Confirma?`,
+    'Excepción del Informe de Atraso'
+  );
+  if (!ok) return;
+
+  try {
+    await cargarExencionesAtraso(true);
+    const claves = new Set(exaPendientes.map(_claveAreaExencion));
+    const reglas = exencionesAtraso.filter(r => !claves.has(_claveAreaExencion(r.area)))
+      .concat(exaPendientes.map(area => ({ area, hasta, por: usuario.email, fecha: new Date().toISOString() })));
+    await _guardarExencionesAtraso(reglas);
+    await registrarEnAuditoria('exencion_atraso', null, usuario.email, null, null,
+      { areas: exaPendientes, hasta },
+      `Excepción del Informe de Atraso hasta ${fechaLegibleISO(hasta)}: ${exaPendientes.join(', ')}`);
+    toast(`✅ ${exaPendientes.length} área(s) habilitadas hasta el ${fechaLegibleISO(hasta)}`, 'ok');
+    exaPendientes = [];
+    renderizarPanelExencion();
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error: ' + e.message, 'err');
+  }
+}
+
+async function quitarExencionAtraso(area) {
+  if (!esAdmin()) return;
+  const ok = await confirmarAccion(`¿Quitar la excepción de "${area}"? Volverá a regir la regla normal del Informe de Atraso.`, 'Quitar excepción');
+  if (!ok) return;
+  try {
+    await cargarExencionesAtraso(true);
+    await _guardarExencionesAtraso(exencionesAtraso.filter(r => _claveAreaExencion(r.area) !== _claveAreaExencion(area)));
+    await registrarEnAuditoria('exencion_atraso', area, usuario.email, null, null, { quitada: true },
+      `Se quitó la excepción del Informe de Atraso de ${area}`);
+    toast('✅ Excepción quitada', 'ok');
+    renderizarPanelExencion();
   } catch (e) {
     console.error(e);
     toast('❌ Error: ' + e.message, 'err');
@@ -5268,7 +5383,7 @@ async function poblarAreaEnvios() {
     comboboxAreaEnvios = crearComboboxArea({
       inputId: 'area-select-buscar',
       listaId: 'area-select-lista',
-      onSeleccionar: (area) => { $('area-select').value = area; }
+      onSeleccionar: (area) => { $('area-select').value = area; try { actualizarBotonEnviar(); } catch (e) {} }
     });
   }
   comboboxAreaEnvios.actualizar(areas, $('area-select')?.value || '');
@@ -5333,6 +5448,7 @@ function irEnvios() {
   const ptxt=$('progress-txt'); if(ptxt) ptxt.textContent='0%';
   resetBtn();
   actualizarContadorActa();
+  cargarExencionesAtraso().then(() => { try { actualizarBotonEnviar(); } catch (e) {} });
   const hn=$('hero-nombre'); if(hn) hn.textContent=usuario?.nombre||usuario?.email||'';
   ir('vista-envios');
   cargarMisEnvios();
@@ -5565,7 +5681,43 @@ function diaLimiteInformeEntrega() {
   return Math.max(2, diaFinPlazoMesAnterior(obtenerFechaParts().periodo));
 }
 
+/* ── Excepción del Informe de Atraso (solo administrador) ──
+   El administrador puede indicar áreas que, hasta una fecha (inclusive), NO deben
+   presentar el Informe de Atraso: su envío se considera a tiempo. Pasada la fecha
+   vuelve sola la regla normal. Se guarda en sistema/exencion_atraso como
+   { reglas: [{ area, hasta: 'YYYY-MM-DD', por, fecha }] }. */
+let exencionesAtraso = [];
+let _exencionesAtrasoTs = 0;
+
+async function cargarExencionesAtraso(forzar = false) {
+  if (!forzar && Date.now() - _exencionesAtrasoTs < 2 * 60 * 1000) return exencionesAtraso;
+  try {
+    const snap = await window._fb.getDoc(window._fb.doc(db, 'sistema', 'exencion_atraso'));
+    exencionesAtraso = (snap.exists() && Array.isArray(snap.data().reglas)) ? snap.data().reglas : [];
+    _exencionesAtrasoTs = Date.now();
+  } catch (e) {
+    console.warn('No se pudo leer la excepción del Informe de Atraso:', e);
+  }
+  return exencionesAtraso;
+}
+
+function _claveAreaExencion(a) { return String(a || '').toLowerCase().trim(); }
+
+function fechaHoyISO() {
+  const h = obtenerFechaParts();
+  return `${h.periodo}-${String(h.dia).padStart(2, '0')}`;
+}
+
+// ¿El área está exenta del Informe de Atraso en esa fecha (YYYY-MM-DD)? Por defecto, hoy.
+function exencionAtrasoVigente(area, fechaISO) {
+  const k = _claveAreaExencion(area);
+  if (!k) return null;
+  const f = fechaISO || fechaHoyISO();
+  return exencionesAtraso.find(r => _claveAreaExencion(r.area) === k && r.hasta >= f) || null;
+}
+
 function actaEsObligatoriaHoy() {
+  if (exencionAtrasoVigente($('area-select')?.value)) return false;
   return obtenerFechaParts().dia > diaLimiteInformeEntrega();
 }
 
@@ -5612,8 +5764,18 @@ function actualizarContadorActa() {
   const actaObligatoria = actaEsObligatoriaHoy();
   const dia = new Date().getDate();
   const limiteEntrega = diaLimiteInformeEntrega();
+  const exencion = exencionAtrasoVigente($('area-select')?.value);
 
-  if (!actaObligatoria) {
+  if (exencion) {
+    const [ea, em, ed] = exencion.hasta.split('-');
+    cBox.style.background   = '#f0fdf4';
+    cBox.style.borderColor  = '#bbf7d0';
+    cBox.querySelector('svg').style.stroke = '#16a34a';
+    cTxt.style.color = '#16a34a';
+    cTxt.textContent = `✅ El administrador habilitó su envío sin Informe de Atraso hasta el ${ed}/${em}/${ea}`;
+    if (dz) { dz.style.opacity = '0.45'; dz.style.cursor = 'not-allowed'; dz.style.pointerEvents = 'none'; }
+    if (lbl) { lbl.textContent = 'NO REQUERIDO'; lbl.style.background = '#16a34a'; }
+  } else if (!actaObligatoria) {
     /* Dentro del plazo: mostrar cuenta regresiva, bloquear dropzone */
     const diasRestantes = limiteEntrega - dia;
     cBox.style.background   = '#fef2f2';
@@ -6459,6 +6621,7 @@ async function enviarArchivo() {
   if (!archivoSeleccionado) { toast('Seleccione un archivo (RAR, ZIP o PDF) primero','err'); return; }
   if (!informeSeleccionado) { toast('El Informe de Entrega PDF es obligatorio','err'); return; }
 
+  await cargarExencionesAtraso(true);   // lectura fresca: la excepción pudo cambiar o vencer
   const actaObligatoria = actaEsObligatoriaHoy();
   if (actaObligatoria && !actaSeleccionada) {
     const _info = infoPlazoPorFecha();
@@ -6954,6 +7117,11 @@ function _fechaLocalEnvio(ts) {
   return { anio: d.getUTCFullYear(), mes: d.getUTCMonth() + 1, dia: d.getUTCDate() };
 }
 
+function _isoLocalEnvio(ts) {
+  const f = _fechaLocalEnvio(ts);
+  return `${f.anio}-${String(f.mes).padStart(2, '0')}-${String(f.dia).padStart(2, '0')}`;
+}
+
 function _periodoReportadoDeEnvio(ts) {
   const f = _fechaLocalEnvio(ts);
   const m = f.mes - 1;
@@ -6997,6 +7165,7 @@ async function renderRegistroEnvios() {
     (porArea[d.area] = porArea[d.area] || []).push(d);
   });
 
+  await cargarExencionesAtraso();
   const limite = diaLimiteInformeEntrega();
   const areas = [...new Set([...catalogo, ...Object.keys(porArea)])].sort((a, b) => a.localeCompare(b, 'es'));
   _regEnviosFilas = areas.map(area => {
@@ -7010,7 +7179,7 @@ async function renderRegistroEnvios() {
       email: ult ? (ult.email || '') : '',
       fecha: ult ? ult.fechaTexto : '',
       hora: ult ? ult.horaTexto : '',
-      tardio: ult ? _fechaLocalEnvio(ult.timestamp).dia > limite : false,
+      tardio: ult ? (_fechaLocalEnvio(ult.timestamp).dia > limite && !exencionAtrasoVigente(ult.area, _isoLocalEnvio(ult.timestamp))) : false,
       url: ult ? (ult.storageURL || '') : ''
     };
   });
@@ -10172,6 +10341,7 @@ const ACCIONES_AUDITORIA = [
     { v: 'cerrar_mes',                    l: 'Cerrar mes' },
     { v: 'preparar_mes',                  l: 'Preparar mes en todas las áreas' },
     { v: 'crear_mes_anterior',            l: 'Crear mes anterior (retroactivo)' },
+    { v: 'exencion_atraso',               l: 'Excepción del Informe de Atraso' },
   ]},
   { grupo: 'Desbloqueos', items: [
     { v: 'aprobar_desbloqueo',            l: 'Aprobar desbloqueo' },
@@ -12417,7 +12587,7 @@ function resumirEnviosPorArea(entregas, periodo) {
       enviado: true, cantidad: lista.length,
       nombre: u.nombre || '', email: u.email || '',
       fecha: u.fechaTexto || '', hora: u.horaTexto || '',
-      tardio: _fechaLocalEnvio(u.timestamp).dia > limite
+      tardio: _fechaLocalEnvio(u.timestamp).dia > limite && !exencionAtrasoVigente(u.area, _isoLocalEnvio(u.timestamp))
     });
   });
   return res;
@@ -12461,6 +12631,7 @@ async function analizarLlenadoMes(periodo) {
     }
     let enviosAviso = '';
     try {
+      await cargarExencionesAtraso();
       const mapaEnvios = resumirEnviosPorArea(await obtenerEntregasDeMesReportado(periodo), periodo);
       if (token !== llenadoMesToken) return;
       filas.forEach(f => { f.envio = mapaEnvios.get(f.area.toLowerCase().trim()) || ENVIO_VACIO; });
@@ -13085,6 +13256,9 @@ window.cargarConfigPanel            = cargarConfigPanel;
 window.guardarConfigCierre          = guardarConfigCierre;
 window.prepararMesEnTodasLasAreas   = prepararMesEnTodasLasAreas;
 window.crearMesesAnteriores         = crearMesesAnteriores;
+window.aplicarExencionAtraso        = aplicarExencionAtraso;
+window.quitarExencionAtraso         = quitarExencionAtraso;
+window.quitarAreaPendienteExencion  = quitarAreaPendienteExencion;
 window.abrirMesPasadoParaRegistrar  = abrirMesPasadoParaRegistrar;
 window.restaurarConfigCierrePorDefecto = restaurarConfigCierrePorDefecto;
 window.actualizarResumenConfigCierre = actualizarResumenConfigCierre;
