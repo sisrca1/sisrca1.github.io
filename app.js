@@ -12377,6 +12377,54 @@ function ordenarFilasLlenado(filas) {
     a.area.localeCompare(b.area, 'es', { sensitivity: 'base', numeric: true }));
 }
 
+// Envíos (colección `entregas`) del mes reportado indicado. Usa lo que la pestaña
+// Envíos ya tiene cargado si cubre ese mes; si no, lee solo los envíos hechos en
+// el mes siguiente (una consulta acotada) y los guarda por período.
+const _entregasPorPeriodoCache = new Map();
+async function obtenerEntregasDeMesReportado(periodo) {
+  const [a, m] = periodo.split('-').map(Number);
+  const inicioMs = Date.UTC(a, m, 1, 5);        // 1.º del mes siguiente, 00:00 de Guayaquil
+  const finMs    = Date.UTC(a, m + 1, 1, 5);
+  const cubierto = (docsAdmin || []).length &&
+    (_adminCompleto || inicioMs >= Date.now() - ADMIN_DIAS_RECIENTES * 86400000);
+  if (cubierto) return docsAdmin;
+  if (_entregasPorPeriodoCache.has(periodo)) return _entregasPorPeriodoCache.get(periodo);
+  const { where } = await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js");
+  const q = window._fb.query(window._fb.collection(db, 'entregas'),
+    where('timestamp', '>=', new Date(inicioMs).toISOString()),
+    where('timestamp', '<',  new Date(finMs).toISOString()));
+  const snap = await window._fb.getDocs(q);
+  const lista = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  _entregasPorPeriodoCache.set(periodo, lista);
+  return lista;
+}
+
+function resumirEnviosPorArea(entregas, periodo) {
+  const limite = diaLimiteInformeEntrega();
+  const mapa = new Map();
+  (entregas || []).forEach(d => {
+    if (!d.timestamp || !d.area) return;
+    if (_periodoReportadoDeEnvio(d.timestamp) !== periodo) return;
+    const k = String(d.area).toLowerCase().trim();
+    if (!mapa.has(k)) mapa.set(k, []);
+    mapa.get(k).push(d);
+  });
+  const res = new Map();
+  mapa.forEach((lista, k) => {
+    lista.sort((x, y) => y.timestamp.localeCompare(x.timestamp));
+    const u = lista[0];
+    res.set(k, {
+      enviado: true, cantidad: lista.length,
+      nombre: u.nombre || '', email: u.email || '',
+      fecha: u.fechaTexto || '', hora: u.horaTexto || '',
+      tardio: _fechaLocalEnvio(u.timestamp).dia > limite
+    });
+  });
+  return res;
+}
+
+const ENVIO_VACIO = { enviado: false, cantidad: 0, nombre: '', email: '', fecha: '', hora: '', tardio: false };
+
 async function analizarLlenadoMes(periodo) {
   const token = ++llenadoMesToken;
   const lista = $('llm-lista');
@@ -12411,7 +12459,17 @@ async function analizarLlenadoMes(periodo) {
       }));
       lista.innerHTML = `<p class="td-vacio">Leyendo áreas... ${Math.min(i + TAM_LOTE, areas.length)} / ${areas.length}</p>`;
     }
-    llenadoMesCache = { periodo, filas: ordenarFilasLlenado(filas), puedeVerContacto };
+    let enviosAviso = '';
+    try {
+      const mapaEnvios = resumirEnviosPorArea(await obtenerEntregasDeMesReportado(periodo), periodo);
+      if (token !== llenadoMesToken) return;
+      filas.forEach(f => { f.envio = mapaEnvios.get(f.area.toLowerCase().trim()) || ENVIO_VACIO; });
+    } catch (e) {
+      console.warn('No se pudieron leer los envíos:', e);
+      filas.forEach(f => { f.envio = null; });
+      enviosAviso = 'No se pudieron leer los envíos de este mes.';
+    }
+    llenadoMesCache = { periodo, filas: ordenarFilasLlenado(filas), puedeVerContacto, enviosAviso };
     llenadoMesFiltro = 'todas';
     renderizarLlenadoMes();
     $('btn-llm-excel').disabled = false;
@@ -12424,7 +12482,8 @@ async function analizarLlenadoMes(periodo) {
 
 function renderizarLlenadoMes() {
   if (!llenadoMesCache) return;
-  const { filas, puedeVerContacto } = llenadoMesCache;
+  const { filas, puedeVerContacto, enviosAviso } = llenadoMesCache;
+  const hayEnvios = filas.some(f => f.envio);
   const conteo = { generado: 0, completo: 0, parcial: 0, sin: 0 };
   filas.forEach(f => conteo[f.estado]++);
 
@@ -12434,13 +12493,17 @@ function renderizarLlenadoMes() {
   $('llm-resumen').innerHTML =
     chip('todas', 'Todas las áreas', filas.length, '#64748b') +
     Object.entries(ESTADOS_LLENADO).map(([k, e]) => chip(k, `${e.icono} ${e.etiqueta}`, conteo[k], e.color)).join('') +
-    (errores ? `<span class="llm-aviso">⚠️ ${errores} área(s) no se pudieron leer y cuentan como sin información</span>` : '');
+    (hayEnvios ? chip('sinenvio', '📤 SIN ENVÍO', filas.filter(f => f.envio && !f.envio.enviado).length, '#7c3aed') : '') +
+    (errores ? `<span class="llm-aviso">⚠️ ${errores} área(s) no se pudieron leer y cuentan como sin información</span>` : '') +
+    (enviosAviso ? `<span class="llm-aviso">⚠️ ${enviosAviso}</span>` : '');
 
-  const visibles = llenadoMesFiltro === 'todas' ? filas : filas.filter(f => f.estado === llenadoMesFiltro);
+  const visibles = llenadoMesFiltro === 'todas' ? filas
+    : (llenadoMesFiltro === 'sinenvio' ? filas.filter(f => f.envio && !f.envio.enviado)
+    : filas.filter(f => f.estado === llenadoMesFiltro));
   if (!visibles.length) { $('llm-lista').innerHTML = '<p class="td-vacio">No hay áreas en este grupo</p>'; return; }
 
   $('llm-lista').innerHTML = `<table class="llm-tabla"><thead><tr>
-      <th>Área</th><th>Estado</th><th style="text-align:center">Días llenos</th><th>Días pendientes</th><th style="text-align:center">Intentos usados</th><th style="text-align:center">Le quedan</th>${puedeVerContacto ? '<th>Contacto</th>' : ''}
+      <th>Área</th><th>Estado</th><th style="text-align:center">Días llenos</th><th>Días pendientes</th><th style="text-align:center">Intentos usados</th><th style="text-align:center">Le quedan</th>${hayEnvios ? '<th>Envío</th><th>Quién envió</th><th>Fecha y hora</th>' : ''}${puedeVerContacto ? '<th>Contacto</th>' : ''}
     </tr></thead><tbody>` + visibles.map(f => {
       const e = ESTADOS_LLENADO[f.estado];
       const contacto = f.contactos.map(c => mantEsc(c.correo) + (c.telefono ? ' · 📞 ' + mantEsc(c.telefono) : '')).join('<br>');
@@ -12451,9 +12514,18 @@ function renderizarLlenadoMes() {
         <td>${mantEsc(f.pendientes)}</td>
         <td style="text-align:center">${f.intentosUsados === null ? '—' : `${f.intentosUsados} de ${MAX_INTENTOS_REPORTE}`}</td>
         <td style="text-align:center">${f.intentosRestantes === null ? '—' : `<b>${f.intentosRestantes}</b>${f.intentosRestantes === 0 ? `<br><small style="color:var(--txt3)">${situacionIntentos(f)}</small>` : ''}`}</td>
+        ${hayEnvios ? celdasEnvioLlenado(f.envio) : ''}
         ${puedeVerContacto ? `<td>${contacto || '<span style="color:var(--txt3)">sin acceso asignado</span>'}</td>` : ''}
       </tr>`;
     }).join('') + '</tbody></table>';
+}
+
+function celdasEnvioLlenado(e) {
+  if (!e) return '<td colspan="3" style="color:var(--txt3)">—</td>';
+  if (!e.enviado) return '<td><span class="llm-badge" style="color:#dc2626;background:#dc262622">FALTA</span></td><td style="color:var(--txt3)">—</td><td style="color:var(--txt3)">—</td>';
+  return `<td><span class="llm-badge" style="color:${e.tardio ? '#d97706' : '#16a34a'};background:${e.tardio ? '#d9770622' : '#16a34a22'}">${e.tardio ? 'ENVIADO · TARDÍO' : 'ENVIADO'}</span>${e.cantidad > 1 ? `<br><small style="color:var(--txt3)">${e.cantidad} envíos</small>` : ''}</td>
+    <td>${mantEsc(e.nombre) || '—'}<br><small style="color:var(--txt3)">${mantEsc(e.email)}</small></td>
+    <td style="white-space:nowrap">${mantEsc(e.fecha)}<br><small style="color:var(--txt3)">${mantEsc(e.hora)}</small></td>`;
 }
 
 function filtrarLlenadoMes(clave) { llenadoMesFiltro = clave; renderizarLlenadoMes(); }
@@ -12487,6 +12559,7 @@ function cerrarModalLlenadoMes() {
 async function exportarLlenadoMesExcel() {
   if (!llenadoMesCache) { toast('Todavía no hay datos cargados', 'err'); return; }
   const { periodo, filas, puedeVerContacto } = llenadoMesCache;
+  const hayEnvios = filas.some(f => f.envio);
   try {
     if (!window.ExcelJS) {
       await new Promise((res, rej) => {
@@ -12511,6 +12584,13 @@ async function exportarLlenadoMesExcel() {
       { header: 'ELABORADO POR', key: 'elaborado', width: 32 },
       { header: 'RESPONSABLE', key: 'responsable', width: 32 },
     ];
+    if (hayEnvios) columnas.push(
+      { header: 'ENVÍO', key: 'envEstado', width: 18 },
+      { header: 'QUIÉN ENVIÓ', key: 'envNombre', width: 30 },
+      { header: 'CORREO DE QUIEN ENVIÓ', key: 'envCorreo', width: 34 },
+      { header: 'FECHA DE ENVÍO', key: 'envFecha', width: 18 },
+      { header: 'HORA DE ENVÍO', key: 'envHora', width: 14 },
+      { header: 'N.º DE ENVÍOS', key: 'envCant', width: 11 });
     if (puedeVerContacto) columnas.push({ header: 'CORREO(S)', key: 'correos', width: 40 }, { header: 'TELÉFONO(S)', key: 'telefonos', width: 24 });
     if (hayNotas) columnas.push({ header: 'NOTA', key: 'nota', width: 18 });
 
@@ -12531,6 +12611,10 @@ async function exportarLlenadoMesExcel() {
         correos: f.contactos.map(c => c.correo).join(' / '),
         telefonos: [...new Set(f.contactos.map(c => c.telefono).filter(Boolean))].join(' / '),
         nota: f.nota,
+        envEstado: f.envio ? (f.envio.enviado ? (f.envio.tardio ? 'Enviado (tardío)' : 'Enviado') : 'Falta') : '',
+        envNombre: f.envio ? f.envio.nombre : '', envCorreo: f.envio ? f.envio.email : '',
+        envFecha: f.envio ? f.envio.fecha : '', envHora: f.envio ? f.envio.hora : '',
+        envCant: f.envio && f.envio.cantidad ? f.envio.cantidad : '',
       });
       fila.getCell('estado').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: e.fondoXlsx } };
       fila.getCell('estado').font = { bold: true };
@@ -12554,6 +12638,13 @@ async function exportarLlenadoMesExcel() {
       r.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: e.fondoXlsx } };
       r.getCell(2).alignment = { horizontal: 'center' };
     });
+    if (hayEnvios) {
+      wr.addRow([]);
+      wr.addRow(['Áreas que enviaron', filas.filter(f => f.envio && f.envio.enviado).length]).getCell(2).alignment = { horizontal: 'center' };
+      wr.addRow(['  de ellas, tardías', filas.filter(f => f.envio && f.envio.enviado && f.envio.tardio).length]).getCell(2).alignment = { horizontal: 'center' };
+      wr.addRow(['Áreas sin envío', filas.filter(f => f.envio && !f.envio.enviado).length]).getCell(2).alignment = { horizontal: 'center' };
+      wr.addRow([]);
+    }
     const rt = wr.addRow(['TOTAL DE ÁREAS', filas.length]);
     rt.font = { bold: true }; rt.getCell(2).alignment = { horizontal: 'center' };
 
