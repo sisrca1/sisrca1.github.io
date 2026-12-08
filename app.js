@@ -13297,6 +13297,7 @@ window.guardarConfigCierre          = guardarConfigCierre;
 window.prepararMesEnTodasLasAreas   = prepararMesEnTodasLasAreas;
 window.crearMesesAnteriores         = crearMesesAnteriores;
 window.aplicarExencionAtraso        = aplicarExencionAtraso;
+window.renderizarPanelExencion     = renderizarPanelExencion;
 window.agregarAreasSinEnvioExencion = agregarAreasSinEnvioExencion;
 window.quitarExencionAtraso         = quitarExencionAtraso;
 window.quitarAreaPendienteExencion  = quitarAreaPendienteExencion;
