@@ -4273,6 +4273,54 @@ async function iniciarPanelExencionAtraso() {
   if (f && !f.value) f.min = fechaHoyISO();
   await cargarExencionesAtraso(true);
   renderizarPanelExencion();
+  await depurarExencionesUtilizadas();
+}
+
+/* Quita de la configuración las excepciones ya UTILIZADAS (el área envió después de
+   habilitada) y las VENCIDAS. Una sola consulta acotada: envíos desde la excepción
+   más antigua. Deja constancia en Auditoría. */
+async function depurarExencionesUtilizadas() {
+  if (!esAdmin()) return;
+  const hoy = fechaHoyISO();
+  const conFecha = exencionesAtraso.filter(r => r.fecha);
+  let utilizadas = [];
+  try {
+    if (conFecha.length) {
+      const minFecha = conFecha.map(r => r.fecha).sort()[0];
+      const { where } = await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js");
+      const snap = await window._fb.getDocs(window._fb.query(
+        window._fb.collection(db, 'entregas'), where('timestamp', '>=', minFecha)));
+      const envios = snap.docs.map(d => d.data());
+      conFecha.forEach(r => {
+        const k = _claveAreaExencion(r.area);
+        const e = envios.filter(x => x.timestamp && x.timestamp >= r.fecha && _claveAreaExencion(x.area) === k)
+          .sort((a, b) => a.timestamp.localeCompare(b.timestamp))[0];
+        if (e) utilizadas.push({ area: r.area, fecha: r.fecha, envio: e.timestamp });
+      });
+    }
+  } catch (e) {
+    console.warn('No se pudieron revisar los envíos de las excepciones:', e);
+    return;
+  }
+  const vencidas = exencionesAtraso.filter(r => r.hasta < hoy && !utilizadas.some(u => u.area === r.area && u.fecha === r.fecha));
+  if (!utilizadas.length && !vencidas.length) return;
+
+  try {
+    await cargarExencionesAtraso(true);   // lectura fresca antes de reescribir
+    const sacar = r => utilizadas.some(u => u.area === r.area && u.fecha === r.fecha) ||
+                       vencidas.some(v => v.area === r.area && v.fecha === r.fecha);
+    const quedan = exencionesAtraso.filter(r => !sacar(r));
+    if (quedan.length === exencionesAtraso.length) return;
+    await _guardarExencionesAtraso(quedan);
+    await registrarEnAuditoria('exencion_atraso', null, usuario.email, null, null,
+      { utilizadas: utilizadas.map(u => ({ area: u.area, envio: u.envio })), vencidas: vencidas.map(v => v.area) },
+      `Excepciones del Informe de Atraso retiradas automáticamente: ${utilizadas.length} utilizada(s) (el área ya envió)` +
+      (vencidas.length ? ` y ${vencidas.length} vencida(s)` : ''));
+    renderizarPanelExencion();
+    toast(`🧹 ${utilizadas.length} excepción(es) utilizada(s)` + (vencidas.length ? ` y ${vencidas.length} vencida(s)` : '') + ' retiradas de la lista', 'ok');
+  } catch (e) {
+    console.warn('No se pudo depurar las excepciones:', e);
+  }
 }
 
 // Agrega a la lista todas las áreas que AÚN NO enviaron el reporte del mes pasado
@@ -13298,6 +13346,7 @@ window.prepararMesEnTodasLasAreas   = prepararMesEnTodasLasAreas;
 window.crearMesesAnteriores         = crearMesesAnteriores;
 window.aplicarExencionAtraso        = aplicarExencionAtraso;
 window.renderizarPanelExencion     = renderizarPanelExencion;
+window.iniciarPanelExencionAtraso   = iniciarPanelExencionAtraso;
 window.agregarAreasSinEnvioExencion = agregarAreasSinEnvioExencion;
 window.quitarExencionAtraso         = quitarExencionAtraso;
 window.quitarAreaPendienteExencion  = quitarAreaPendienteExencion;
