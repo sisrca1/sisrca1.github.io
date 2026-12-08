@@ -4319,7 +4319,11 @@ function renderizarPanelExencion() {
   const lista = $('exa-vigentes');
   if (!lista) return;
   const hoy = fechaHoyISO();
-  const reglas = [...exencionesAtraso].sort((x, y) => String(x.area).localeCompare(String(y.area), 'es'));
+  const txt = ($('exa-buscar')?.value || '').trim().toLowerCase();
+  const todas = [...exencionesAtraso].sort((x, y) => String(x.area).localeCompare(String(y.area), 'es'));
+  const reglas = txt ? todas.filter(r => String(r.area).toLowerCase().includes(txt)) : todas;
+  const cont = $('exa-contador');
+  if (cont) cont.textContent = txt ? `${reglas.length} de ${todas.length} excepciones` : `${todas.length} excepciones`;
   lista.innerHTML = reglas.length
     ? `<table class="llm-tabla"><thead><tr><th>Área</th><th>Sin informe de atraso hasta</th><th>Estado</th><th>Habilitado por</th><th></th></tr></thead><tbody>` +
       reglas.map(r => {
@@ -4329,7 +4333,7 @@ function renderizarPanelExencion() {
           <td>${mantEsc(r.por || '')}</td>
           <td><button type="button" class="btn-acc btn-acc-ghost" onclick="quitarExencionAtraso(decodeURIComponent('${encodeURIComponent(r.area)}'))">Quitar</button></td></tr>`;
       }).join('') + '</tbody></table>'
-    : '<span style="font-size:12px;color:var(--txt3);">No hay excepciones registradas.</span>';
+    : `<span style="font-size:12px;color:var(--txt3);">${txt ? 'Ninguna excepción coincide con la búsqueda.' : 'No hay excepciones registradas.'}</span>`;
 }
 
 async function _guardarExencionesAtraso(reglas) {

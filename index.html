@@ -1418,6 +1418,10 @@
           </div>
           <button class="btn-acc btn-acc-blue" onclick="aplicarExencionAtraso()">✅ Aplicar a las áreas elegidas</button>
           <div class="sec-titulo" style="margin-top:22px;font-size:13px;">Excepciones registradas</div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 10px;">
+            <input type="text" id="exa-buscar" class="filtro-input" style="max-width:320px;" placeholder="Buscar área en las excepciones..." oninput="renderizarPanelExencion()">
+            <span id="exa-contador" style="font-size:12px;color:var(--txt2);"></span>
+          </div>
           <div id="exa-vigentes" style="overflow-x:auto;"></div>
         </div>
 
@@ -2463,6 +2467,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261208a"></script>
+<script type="module" src="app.js?v=20261208b"></script>
 </body>
 </html>
