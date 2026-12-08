@@ -4275,6 +4275,31 @@ async function iniciarPanelExencionAtraso() {
   renderizarPanelExencion();
 }
 
+// Agrega a la lista todas las áreas que AÚN NO enviaron el reporte del mes pasado
+async function agregarAreasSinEnvioExencion() {
+  if (!esAdmin()) return;
+  const periodo = obtenerPeriodoAnterior(obtenerFechaParts().periodo);
+  const btn = $('btn-exa-sin-envio');
+  if (btn) { btn.disabled = true; btn.style.opacity = '0.6'; }
+  try {
+    const [areas, entregas] = await Promise.all([obtenerAreasNovedades(), obtenerEntregasDeMesReportado(periodo)]);
+    const enviaron = resumirEnviosPorArea(entregas, periodo);
+    const sinEnvio = areas.filter(a => !enviaron.has(_claveAreaExencion(a)));
+    let nuevas = 0;
+    sinEnvio.forEach(a => {
+      if (!exaPendientes.some(p => _claveAreaExencion(p) === _claveAreaExencion(a))) { exaPendientes.push(a); nuevas++; }
+    });
+    renderizarPanelExencion();
+    const [anio, mes] = periodo.split('-');
+    toast(`✅ ${nuevas} área(s) sin envío de ${obtenerNombreMes(mes)} ${anio} agregadas (${areas.length - sinEnvio.length} ya enviaron y quedan fuera)`, 'ok');
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error: ' + e.message, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.style.opacity = ''; }
+  }
+}
+
 function agregarAreaExencion(area) {
   if (area && !exaPendientes.some(a => _claveAreaExencion(a) === _claveAreaExencion(area))) exaPendientes.push(area);
   const inp = $('exa-area'); if (inp) inp.value = '';
@@ -5466,6 +5491,8 @@ async function cargarMisEnvios() {
     const snap=await window._fb.getDocs(q);
     const docs=snap.docs.map(d=>({id:d.id,...d.data()}))
       .sort((a,b)=>(b.timestamp||'').localeCompare(a.timestamp||''));
+    misEnviosPropios = docs;
+    try { actualizarBotonEnviar(); } catch(e) {}
     if(!docs.length){
       lista.innerHTML=`<div class="mis-envios-vacio">
         <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#d1d5db" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
@@ -5709,11 +5736,20 @@ function fechaHoyISO() {
 }
 
 // ¿El área está exenta del Informe de Atraso en esa fecha (YYYY-MM-DD)? Por defecto, hoy.
+// Envíos del propio usuario (se llenan en cargarMisEnvios): sirven para cerrar la
+// excepción de un área en cuanto envía, sin escribir nada en la base de datos.
+let misEnviosPropios = [];
+
 function exencionAtrasoVigente(area, fechaISO) {
   const k = _claveAreaExencion(area);
   if (!k) return null;
   const f = fechaISO || fechaHoyISO();
-  return exencionesAtraso.find(r => _claveAreaExencion(r.area) === k && r.hasta >= f) || null;
+  const r = exencionesAtraso.find(x => _claveAreaExencion(x.area) === k && x.hasta >= f);
+  if (!r) return null;
+  // Al consultar "hoy": si el área ya envió DESPUÉS de habilitada la excepción, esta se consumió.
+  if (!fechaISO && r.fecha && misEnviosPropios.some(d =>
+      _claveAreaExencion(d.area) === k && d.timestamp && d.timestamp >= r.fecha)) return null;
+  return r;
 }
 
 function actaEsObligatoriaHoy() {
@@ -13257,6 +13293,7 @@ window.guardarConfigCierre          = guardarConfigCierre;
 window.prepararMesEnTodasLasAreas   = prepararMesEnTodasLasAreas;
 window.crearMesesAnteriores         = crearMesesAnteriores;
 window.aplicarExencionAtraso        = aplicarExencionAtraso;
+window.agregarAreasSinEnvioExencion = agregarAreasSinEnvioExencion;
 window.quitarExencionAtraso         = quitarExencionAtraso;
 window.quitarAreaPendienteExencion  = quitarAreaPendienteExencion;
 window.abrirMesPasadoParaRegistrar  = abrirMesPasadoParaRegistrar;
