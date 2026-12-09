@@ -8210,6 +8210,17 @@ async function compararAreasConExcel() {
     const resultado = [];
     const vistos = new Set();
     let repetidos = 0;
+    // Áreas que trae el Excel (clave normalizada → nombre tal como viene)
+    const areasExcel = new Map();
+    const primeraVez = new Set();
+    for (let i = 1; i < filas.length; i++) {
+      const f = filas[i] || [];
+      const cod = normalizarCodigoPersonal(String(f[iCodigo] || '').trim());
+      if (!cod || primeraVez.has(cod)) continue;     // los repetidos se ignoran, igual que abajo
+      primeraVez.add(cod);
+      const a = String(f[iArea] || '').trim();
+      if (a && !areasExcel.has(_normAreaComparar(a))) areasExcel.set(_normAreaComparar(a), a);
+    }
     for (let i = 1; i < filas.length; i++) {
       const f = filas[i] || [];
       const codigoBruto = String(f[iCodigo] || '').trim();
@@ -8225,14 +8236,31 @@ async function compararAreasConExcel() {
       resultado.push({ tipo: coincide ? 'coinciden' : 'difieren', codigo: reg.codigo || codigoBruto, nombre,
         areaSistema: reg.area || '', areaExcel, baja: reg.estado === 'baja' });
     }
-    // En el sistema pero no en el Excel (se ignoran las bajas)
+    // En el sistema pero no en el Excel: solo efectivos activos de las áreas que SÍ trae el Excel
     base.forEach((reg, clave) => {
       if (vistos.has(clave) || reg.estado === 'baja') return;
+      if (!areasExcel.has(_normAreaComparar(reg.area))) return;
       resultado.push({ tipo: 'solosistema', codigo: reg.codigo || reg.id,
         nombre: `${reg.apellidos || ''} ${reg.nombres || ''}`.trim(), areaSistema: reg.area || '', areaExcel: '' });
     });
 
-    comparacionAreas = { filas: resultado, repetidos };
+    // Resumen por área del Excel
+    const resumen = [...areasExcel.entries()].map(([clave, nombreArea]) => {
+      const delExcel = resultado.filter(r => r.tipo !== 'solosistema' && _normAreaComparar(r.areaExcel) === clave);
+      let enSistema = 0;
+      base.forEach(reg => { if (reg.estado !== 'baja' && _normAreaComparar(reg.area) === clave) enSistema++; });
+      return {
+        area: nombreArea,
+        enExcel: delExcel.length,
+        enSistema,
+        coinciden: delExcel.filter(r => r.tipo === 'coinciden').length,
+        difieren: delExcel.filter(r => r.tipo === 'difieren').length,
+        soloExcel: delExcel.filter(r => r.tipo === 'soloexcel').length,
+        sobranSistema: resultado.filter(r => r.tipo === 'solosistema' && _normAreaComparar(r.areaSistema) === clave).length
+      };
+    }).sort((a, b) => a.area.localeCompare(b.area, 'es'));
+
+    comparacionAreas = { filas: resultado, repetidos, resumen };
     comparacionFiltro = resultado.some(r => r.tipo === 'difieren') ? 'difieren' : 'todos';
     pintarComparacionAreas();
   } catch (e) {
@@ -8245,7 +8273,7 @@ const _COMP_ETIQ = {
   coinciden:   ['Coincide',            '#16a34a'],
   difieren:    ['Difiere',             '#dc2626'],
   soloexcel:   ['Solo en el Excel',    '#d97706'],
-  solosistema: ['Solo en el sistema',  '#7c3aed']
+  solosistema: ['Solo en el sistema (sobra)',  '#7c3aed']
 };
 
 function _filasComparacionFiltradas() {
@@ -8263,7 +8291,7 @@ function filtrarComparacionAreas(clave) { comparacionFiltro = clave; pintarCompa
 function pintarComparacionAreas() {
   const cont = $('comp-areas-resultado');
   if (!cont || !comparacionAreas) return;
-  const { filas, repetidos } = comparacionAreas;
+  const { filas, repetidos, resumen } = comparacionAreas;
   const n = t => filas.filter(r => r.tipo === t).length;
   const chip = (clave, texto, cantidad, color) =>
     `<button type="button" onclick="filtrarComparacionAreas('${clave}')" style="cursor:pointer;border:1px solid ${color};border-radius:999px;padding:4px 12px;margin:0 6px 6px 0;font-size:11px;font-weight:600;color:${comparacionFiltro === clave ? '#fff' : color};background:${comparacionFiltro === clave ? color : 'transparent'};">${texto} (${cantidad})</button>`;
@@ -8279,9 +8307,26 @@ function pintarComparacionAreas() {
       ${chip('difieren', 'Difieren', n('difieren'), '#dc2626')}
       ${chip('coinciden', 'Coinciden', n('coinciden'), '#16a34a')}
       ${chip('soloexcel', 'Solo en el Excel', n('soloexcel'), '#d97706')}
-      ${chip('solosistema', 'Solo en el sistema', n('solosistema'), '#7c3aed')}
+      ${chip('solosistema', 'Sobran en el sistema', n('solosistema'), '#7c3aed')}
     </div>
     ${repetidos ? `<div style="margin-bottom:8px;color:var(--txt2);">${repetidos} código(s) repetidos en el Excel: se tomó la primera aparición.</div>` : ''}
+    <div style="margin-bottom:10px;color:var(--txt2);">El Excel trae <strong>${resumen.length}</strong> área(s). «Solo en el sistema» se limita a esas áreas.</div>
+    <details style="margin-bottom:12px;" ${resumen.length <= 12 ? 'open' : ''}>
+      <summary style="cursor:pointer;font-weight:700;">Resumen por área</summary>
+      <div style="max-height:220px;overflow:auto;margin-top:6px;">
+        <table style="width:100%;font-size:11px;border-collapse:collapse;">
+          <thead><tr style="background:var(--bg);position:sticky;top:0;">
+            <th style="padding:4px 8px;text-align:left;">Área</th><th style="padding:4px 8px;">En el Excel</th><th style="padding:4px 8px;">En el sistema</th>
+            <th style="padding:4px 8px;">Coinciden</th><th style="padding:4px 8px;">Difieren</th><th style="padding:4px 8px;">Solo Excel</th><th style="padding:4px 8px;">Sobran en el sistema</th></tr></thead>
+          <tbody>${resumen.map(r => `<tr>
+            <td style="padding:3px 8px;">${mantEsc(r.area)}</td><td style="padding:3px 8px;text-align:center;">${r.enExcel}</td><td style="padding:3px 8px;text-align:center;">${r.enSistema}</td>
+            <td style="padding:3px 8px;text-align:center;color:#16a34a;">${r.coinciden}</td>
+            <td style="padding:3px 8px;text-align:center;${r.difieren ? 'color:#dc2626;font-weight:700;' : ''}">${r.difieren}</td>
+            <td style="padding:3px 8px;text-align:center;${r.soloExcel ? 'color:#d97706;font-weight:700;' : ''}">${r.soloExcel}</td>
+            <td style="padding:3px 8px;text-align:center;${r.sobranSistema ? 'color:#7c3aed;font-weight:700;' : ''}">${r.sobranSistema}</td></tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </details>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
       <input type="text" id="comp-areas-buscar" class="filtro-input" style="max-width:320px;" placeholder="Buscar código, nombre o área..." oninput="pintarComparacionAreas()" value="${mantEsc($('comp-areas-buscar')?.value || '')}">
       <span style="color:var(--txt2);">${visibles.length} resultado(s)</span>
@@ -8326,6 +8371,12 @@ async function exportarComparacionAreas() {
     ws['!cols'] = [{wch:20},{wch:14},{wch:38},{wch:34},{wch:34}];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Comparación de áreas');
+    const res = (comparacionAreas.resumen || []).map(r => ({
+      'Área': r.area, 'En el Excel': r.enExcel, 'En el sistema': r.enSistema, 'Coinciden': r.coinciden,
+      'Difieren': r.difieren, 'Solo en el Excel': r.soloExcel, 'Sobran en el sistema': r.sobranSistema }));
+    const wsr = XLSX.utils.json_to_sheet(res);
+    wsr['!cols'] = [{wch:34},{wch:12},{wch:14},{wch:12},{wch:10},{wch:16},{wch:20}];
+    XLSX.utils.book_append_sheet(wb, wsr, 'Resumen por área');
     XLSX.writeFile(wb, `comparacion_areas_${new Date().toISOString().slice(0, 10)}.xlsx`);
     toast('Comparación exportada ✓');
   } catch (e) {
