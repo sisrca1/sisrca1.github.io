@@ -8168,6 +8168,171 @@ async function analizarActualizacionAreas() {
   }
 }
 
+/* ═════════════════════════════════════════
+   COMPARAR ÁREAS CON EXCEL (solo administrador, solo lectura)
+   Cruza CÓDIGO + ÁREA de un Excel contra la Base de Personal y muestra las
+   diferencias. No guarda nada. Para aplicarlas existe «Actualizar áreas desde Excel».
+═════════════════════════════════════════ */
+let comparacionAreas = null;     // { filas:[{tipo, codigo, nombre, areaSistema, areaExcel}] }
+let comparacionFiltro = 'difieren';
+
+// Compara áreas sin distinguir mayúsculas, tildes ni espacios de más
+function _normAreaComparar(a) {
+  return String(a || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+async function compararAreasConExcel() {
+  if (!esAdmin()) { toast('❌ Esta función es exclusiva del administrador', 'err'); return; }
+  const input = $('comp-areas-file');
+  const cont = $('comp-areas-resultado');
+  if (!input || !input.files || !input.files.length) { toast('⚠️ Seleccione un archivo', 'err'); return; }
+  try {
+    cont.style.display = 'block';
+    cont.innerHTML = '⏳ Leyendo el archivo...';
+    const filas = await leerArchivoTabular(input.files[0]);
+    if (filas.length < 2) { cont.innerHTML = '❌ El archivo está vacío o mal formateado'; return; }
+
+    const enc = (filas[0] || []).map(h => String(h || '').toUpperCase().trim());
+    const buscar = (ns) => { for (const n of ns) { const i = enc.indexOf(n); if (i !== -1) return i; } return -1; };
+    const iCodigo = buscar(['CODIGO', 'CÓDIGO', 'N°', 'Nº', 'NUMERO']);
+    const iArea   = buscar(['AREA ACTUAL', 'ÁREA ACTUAL', 'AREA', 'ÁREA', 'AREA NUEVA', 'ÁREA NUEVA']);
+    if (iCodigo === -1 || iArea === -1) {
+      cont.innerHTML = '❌ No se encontraron las columnas. El archivo debe tener un encabezado con <strong>CÓDIGO</strong> y <strong>ÁREA</strong>.';
+      return;
+    }
+
+    cont.innerHTML = '⏳ Comparando contra la Base de Personal...';
+    const snap = await leerColeccionCacheada('personal');
+    const base = new Map();
+    snap.docs.forEach(d => { const r = d.data(); base.set(normalizarCodigoPersonal(r.codigo || d.id), { id: d.id, ...r }); });
+
+    const resultado = [];
+    const vistos = new Set();
+    let repetidos = 0;
+    for (let i = 1; i < filas.length; i++) {
+      const f = filas[i] || [];
+      const codigoBruto = String(f[iCodigo] || '').trim();
+      if (!codigoBruto) continue;
+      const clave = normalizarCodigoPersonal(codigoBruto);
+      if (vistos.has(clave)) { repetidos++; continue; }
+      vistos.add(clave);
+      const areaExcel = String(f[iArea] || '').trim();
+      const reg = base.get(clave);
+      if (!reg) { resultado.push({ tipo: 'soloexcel', codigo: codigoBruto, nombre: '', areaSistema: '', areaExcel }); continue; }
+      const nombre = `${reg.apellidos || ''} ${reg.nombres || ''}`.trim();
+      const coincide = _normAreaComparar(reg.area) === _normAreaComparar(areaExcel);
+      resultado.push({ tipo: coincide ? 'coinciden' : 'difieren', codigo: reg.codigo || codigoBruto, nombre,
+        areaSistema: reg.area || '', areaExcel, baja: reg.estado === 'baja' });
+    }
+    // En el sistema pero no en el Excel (se ignoran las bajas)
+    base.forEach((reg, clave) => {
+      if (vistos.has(clave) || reg.estado === 'baja') return;
+      resultado.push({ tipo: 'solosistema', codigo: reg.codigo || reg.id,
+        nombre: `${reg.apellidos || ''} ${reg.nombres || ''}`.trim(), areaSistema: reg.area || '', areaExcel: '' });
+    });
+
+    comparacionAreas = { filas: resultado, repetidos };
+    comparacionFiltro = resultado.some(r => r.tipo === 'difieren') ? 'difieren' : 'todos';
+    pintarComparacionAreas();
+  } catch (e) {
+    console.error(e);
+    cont.innerHTML = '❌ Error leyendo el archivo: ' + e.message;
+  }
+}
+
+const _COMP_ETIQ = {
+  coinciden:   ['Coincide',            '#16a34a'],
+  difieren:    ['Difiere',             '#dc2626'],
+  soloexcel:   ['Solo en el Excel',    '#d97706'],
+  solosistema: ['Solo en el sistema',  '#7c3aed']
+};
+
+function _filasComparacionFiltradas() {
+  if (!comparacionAreas) return [];
+  const txt = ($('comp-areas-buscar')?.value || '').trim().toLowerCase();
+  return comparacionAreas.filas.filter(r => {
+    if (comparacionFiltro !== 'todos' && r.tipo !== comparacionFiltro) return false;
+    if (txt && !`${r.codigo} ${r.nombre} ${r.areaSistema} ${r.areaExcel}`.toLowerCase().includes(txt)) return false;
+    return true;
+  });
+}
+
+function filtrarComparacionAreas(clave) { comparacionFiltro = clave; pintarComparacionAreas(); }
+
+function pintarComparacionAreas() {
+  const cont = $('comp-areas-resultado');
+  if (!cont || !comparacionAreas) return;
+  const { filas, repetidos } = comparacionAreas;
+  const n = t => filas.filter(r => r.tipo === t).length;
+  const chip = (clave, texto, cantidad, color) =>
+    `<button type="button" onclick="filtrarComparacionAreas('${clave}')" style="cursor:pointer;border:1px solid ${color};border-radius:999px;padding:4px 12px;margin:0 6px 6px 0;font-size:11px;font-weight:600;color:${comparacionFiltro === clave ? '#fff' : color};background:${comparacionFiltro === clave ? color : 'transparent'};">${texto} (${cantidad})</button>`;
+  const visibles = _filasComparacionFiltradas();
+  const MAX = 300;
+  const buscador = $('comp-areas-buscar');
+  const teniaFoco = !!buscador && document.activeElement === buscador;
+  const pos = teniaFoco ? buscador.selectionStart : 0;
+  cont.style.display = 'block';
+  cont.innerHTML = `
+    <div style="margin-bottom:8px;">
+      ${chip('todos', 'Todos', filas.length, '#475569')}
+      ${chip('difieren', 'Difieren', n('difieren'), '#dc2626')}
+      ${chip('coinciden', 'Coinciden', n('coinciden'), '#16a34a')}
+      ${chip('soloexcel', 'Solo en el Excel', n('soloexcel'), '#d97706')}
+      ${chip('solosistema', 'Solo en el sistema', n('solosistema'), '#7c3aed')}
+    </div>
+    ${repetidos ? `<div style="margin-bottom:8px;color:var(--txt2);">${repetidos} código(s) repetidos en el Excel: se tomó la primera aparición.</div>` : ''}
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+      <input type="text" id="comp-areas-buscar" class="filtro-input" style="max-width:320px;" placeholder="Buscar código, nombre o área..." oninput="pintarComparacionAreas()" value="${mantEsc($('comp-areas-buscar')?.value || '')}">
+      <span style="color:var(--txt2);">${visibles.length} resultado(s)</span>
+      <button type="button" class="btn-acc btn-acc-green" onclick="exportarComparacionAreas()">📥 Exportar comparación</button>
+    </div>
+    <div style="max-height:380px;overflow:auto;">
+      <table style="width:100%;font-size:11px;border-collapse:collapse;">
+        <thead><tr style="background:var(--bg);position:sticky;top:0;">
+          <th style="padding:4px 8px;text-align:left;">Resultado</th><th style="padding:4px 8px;text-align:left;">Código</th>
+          <th style="padding:4px 8px;text-align:left;">Nombre</th><th style="padding:4px 8px;text-align:left;">Área en el sistema</th>
+          <th style="padding:4px 8px;text-align:left;">Área en el Excel</th></tr></thead>
+        <tbody>${visibles.slice(0, MAX).map(r => `<tr>
+          <td style="padding:3px 8px;"><span style="font-weight:700;color:${_COMP_ETIQ[r.tipo][1]};">${_COMP_ETIQ[r.tipo][0]}</span>${r.baja ? ' <small>(baja)</small>' : ''}</td>
+          <td style="padding:3px 8px;">${mantEsc(r.codigo)}</td><td style="padding:3px 8px;">${mantEsc(r.nombre) || '—'}</td>
+          <td style="padding:3px 8px;">${mantEsc(r.areaSistema) || '—'}</td><td style="padding:3px 8px;">${mantEsc(r.areaExcel) || '—'}</td></tr>`).join('')
+          || '<tr><td colspan="5" style="padding:10px;color:var(--txt3);">Sin resultados</td></tr>'}</tbody>
+      </table>
+      ${visibles.length > MAX ? `<p style="margin-top:6px;color:var(--txt2);">Se muestran los primeros ${MAX}. Use el buscador o exporte la comparación para verlos todos.</p>` : ''}
+    </div>`;
+  if (teniaFoco) {
+    const b = $('comp-areas-buscar');
+    if (b) { b.focus(); try { b.setSelectionRange(pos, pos); } catch (e) {} }
+  }
+}
+
+async function exportarComparacionAreas() {
+  const filas = _filasComparacionFiltradas();
+  if (!filas.length) { toast('No hay filas para exportar', 'err'); return; }
+  try {
+    if (!window.XLSX) {
+      await new Promise((res, rej) => {
+        const sc = document.createElement('script');
+        sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+        sc.onload = res; sc.onerror = rej; document.head.appendChild(sc);
+      });
+    }
+    const data = filas.map(r => ({
+      'Resultado': _COMP_ETIQ[r.tipo][0], 'Código': r.codigo, 'Nombre': r.nombre || '',
+      'Área en el sistema': r.areaSistema || '', 'Área en el Excel': r.areaExcel || ''
+    }));
+    const ws = XLSX.utils.json_to_sheet(data);
+    ws['!cols'] = [{wch:20},{wch:14},{wch:38},{wch:34},{wch:34}];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Comparación de áreas');
+    XLSX.writeFile(wb, `comparacion_areas_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    toast('Comparación exportada ✓');
+  } catch (e) {
+    toast('❌ No se pudo exportar: ' + e.message, 'err');
+  }
+}
+
 function descargarCodigosNoEncontrados() {
   const lista = actualizacionAreasPendiente?.noEncontrados || [];
   if (!lista.length) return;
@@ -8461,6 +8626,8 @@ async function cargarDirectorioPersonal(forzar = false) {
   // Personal (agregar, editar, cambio en lote) son exclusivos del admin
   const panelAreas = $('panel-actualizar-areas');
   if (panelAreas) panelAreas.style.display = esAdmin() ? 'block' : 'none';
+  const panelComp = $('panel-comparar-areas');
+  if (panelComp) panelComp.style.display = esAdmin() ? 'block' : 'none';
   if ($('btn-agregar-personal')) $('btn-agregar-personal').style.display = esAdmin() ? '' : 'none';
   if ($('btn-bajas-personal')) $('btn-bajas-personal').style.display = esAdmin() ? '' : 'none';
   if ($('personal-check-todos')) $('personal-check-todos').style.display = esAdmin() ? '' : 'none';
@@ -12982,6 +13149,10 @@ async function exportarNombresAreasExcel() {
   }
 }
 window.exportarNombresAreasExcel = exportarNombresAreasExcel;
+window.compararAreasConExcel = compararAreasConExcel;
+window.filtrarComparacionAreas = filtrarComparacionAreas;
+window.pintarComparacionAreas = pintarComparacionAreas;
+window.exportarComparacionAreas = exportarComparacionAreas;
 
 async function exportarResumenGeneralExcel() {
   if (!resumenGeneralCache || !resumenGeneralCache.filasPorArea || resumenGeneralCache.filasPorArea.length === 0) {

@@ -801,6 +801,26 @@
           </div>
         </div>
 
+        <!-- Comparar áreas con Excel — SOLO ADMINISTRADOR (solo lectura) -->
+        <div class="panel-white" id="panel-comparar-areas" style="border:2px solid var(--blue-m);margin-top:16px;display:none;">
+          <div style="padding:20px;">
+            <div class="sec-titulo">🔎 Comparar áreas con Excel</div>
+            <p style="color:var(--txt2);margin-bottom:16px;font-size:12px;">
+              Sube un Excel con <strong>CÓDIGO</strong> y <strong>ÁREA</strong> y lo compara contra el área que cada efectivo tiene hoy en la Base de Personal.
+              <strong>Solo muestra las diferencias: no guarda ni cambia nada.</strong> Para aplicarlas use «Actualizar áreas desde Excel».
+              Las áreas se comparan sin distinguir mayúsculas, tildes ni espacios de más.
+            </p>
+            <div class="form-field">
+              <label class="form-label">Archivo (CSV o Excel)</label>
+              <input type="file" id="comp-areas-file" accept=".csv,.xlsx,.xls" class="form-select">
+            </div>
+            <div class="form-field">
+              <button class="btn-acc btn-acc-blue" onclick="compararAreasConExcel()">🔎 Comparar</button>
+            </div>
+            <div id="comp-areas-resultado" style="display:none;margin-top:16px;padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:8px;font-size:12px;"></div>
+          </div>
+        </div>
+
         <div class="panel-white" style="border:2px solid var(--blue-m);margin-top:16px;">
           <div style="padding:20px;">
             <div class="sec-titulo">📦 Backup a Drive (Novedades + Personal + Accesos + Auditoría + Envíos)</div>
@@ -2468,6 +2488,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261208d"></script>
+<script type="module" src="app.js?v=20261208e"></script>
 </body>
 </html>
