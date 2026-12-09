@@ -5454,8 +5454,58 @@ async function poblarAreas(selectId, placeholder='— Seleccione su área —') 
 
 let comboboxAreaEnvios = null;
 
+/* ── Áreas que el usuario puede usar al enviar ──
+   Admin y supervisor: libres (todas). Secretario: solo las de su acceso
+   (accesos.areas, o accesos.area en accesos antiguos). Sin acceso o
+   bloqueado: ninguna. `fresco` fuerza lectura nueva (se usa al enviar). */
+let _areasEnvioInfo = null;   // { libre, areas, motivo }
+async function obtenerAreasPermitidasEnvio(fresco = false) {
+  if (!usuario || esAdmin() || esSupervisor()) {
+    _areasEnvioInfo = { libre: true, areas: [], motivo: '' };
+    return _areasEnvioInfo;
+  }
+  const correoNorm = String(usuario.email || '').toLowerCase().trim();
+  let datos = null;
+  try {
+    const ref = window._fb.doc(db, 'accesos', correoNorm);
+    const snap = fresco ? await window._fb.getDoc(ref) : await leerDocCacheado(ref, 5 * 60 * 1000);
+    if (snap.exists()) datos = snap.data();
+    else {
+      // Accesos cuyo id no es el correo (restaurados/renombrados): se busca por campo
+      const q = window._fb.query(window._fb.collection(db, 'accesos'), window._fb.where('correo', '==', correoNorm));
+      const qs = await window._fb.getDocs(q);
+      if (!qs.empty) datos = qs.docs[0].data();
+    }
+  } catch (e) {
+    console.warn('No se pudo leer el acceso para validar el área de envío:', e);
+    _areasEnvioInfo = { libre: false, areas: [], motivo: 'No se pudo verificar su acceso. Revise su conexión e intente de nuevo.' };
+    return _areasEnvioInfo;
+  }
+  if (!datos) {
+    _areasEnvioInfo = { libre: false, areas: [], motivo: 'Su correo no está configurado en el sistema. Contacte a la Unidad de Personal y Movilidad.' };
+  } else if (datos.estado === false) {
+    _areasEnvioInfo = { libre: false, areas: [], motivo: 'Su acceso está bloqueado. Contacte a la Unidad de Personal y Movilidad.' };
+  } else {
+    const areas = (Array.isArray(datos.areas) && datos.areas.length ? datos.areas : (datos.area ? [datos.area] : [])).filter(Boolean);
+    _areasEnvioInfo = areas.length
+      ? { libre: false, areas, motivo: '' }
+      : { libre: false, areas: [], motivo: 'Su acceso no tiene un área asignada. Contacte a la Unidad de Personal y Movilidad.' };
+  }
+  return _areasEnvioInfo;
+}
+
 async function poblarAreaEnvios() {
-  const areas = await obtenerAreasNovedades();
+  const info = await obtenerAreasPermitidasEnvio();
+  const inp = $('area-select-buscar');
+  const oculto = $('area-select');
+  let areas, preseleccion = oculto?.value || '';
+  if (info.libre) {
+    areas = await obtenerAreasNovedades();
+  } else {
+    areas = info.areas;
+    if (areas.length === 1) preseleccion = areas[0];
+    else if (!areas.includes(preseleccion)) preseleccion = '';
+  }
   if (!comboboxAreaEnvios) {
     comboboxAreaEnvios = crearComboboxArea({
       inputId: 'area-select-buscar',
@@ -5463,7 +5513,27 @@ async function poblarAreaEnvios() {
       onSeleccionar: (area) => { $('area-select').value = area; try { actualizarBotonEnviar(); } catch (e) {} }
     });
   }
-  comboboxAreaEnvios.actualizar(areas, $('area-select')?.value || '');
+  if (comboboxAreaEnvios) comboboxAreaEnvios.actualizar(areas, preseleccion);
+  if (oculto) oculto.value = preseleccion;
+
+  // Área única: campo fijo; sin áreas: campo bloqueado con el motivo
+  const fijo = !info.libre && areas.length === 1;
+  const sinAreas = !info.libre && areas.length === 0;
+  if (inp) {
+    inp.readOnly = fijo || sinAreas;
+    inp.tabIndex = (fijo || sinAreas) ? -1 : 0;
+    inp.style.pointerEvents = (fijo || sinAreas) ? 'none' : '';
+    inp.style.background = (fijo || sinAreas) ? 'var(--bg, #f3f4f6)' : '';
+    inp.placeholder = sinAreas ? info.motivo : 'Escriba para buscar un área...';
+    if (sinAreas) inp.value = '';
+  }
+  const aviso = $('area-envio-aviso');
+  if (aviso) {
+    aviso.style.display = (fijo || sinAreas) ? 'block' : 'none';
+    aviso.style.color = sinAreas ? 'var(--red)' : 'var(--txt2)';
+    aviso.textContent = sinAreas ? info.motivo : 'Su envío se registrará en esta área.';
+  }
+  try { actualizarBotonEnviar(); } catch (e) {}
 }
 
 /* ══════════════════════════════════
@@ -5919,7 +5989,8 @@ function actualizarBotonEnviar() {
     const ap=$('acta-preview');  if(ap) ap.style.display='none';
   }
 
-  const listo = !!(archivoSeleccionado && informeSeleccionado && (actaSeleccionada || !actaObligatoria));
+  const _sinArea = !!(_areasEnvioInfo && !_areasEnvioInfo.libre && !_areasEnvioInfo.areas.length);
+  const listo = !_sinArea && !!(archivoSeleccionado && informeSeleccionado && (actaSeleccionada || !actaObligatoria));
   btn.disabled = !listo;
   btn.style.opacity = listo ? '1' : '0.45';
   btn.style.cursor  = listo ? 'pointer' : 'not-allowed';
@@ -6719,6 +6790,17 @@ async function enviarArchivo() {
 
   const areaVal    = $('area-select').value;
   if (!areaVal) { toast('Debe seleccionar su área','err'); return; }
+  {
+    const _perm = await obtenerAreasPermitidasEnvio(true);   // lectura fresca
+    if (!_perm.libre) {
+      if (!_perm.areas.length) { toast('❌ ' + _perm.motivo, 'err'); return; }
+      if (!_perm.areas.includes(areaVal)) {
+        toast('❌ Esa área no corresponde a su acceso. Solo puede enviar a: ' + _perm.areas.join(', '), 'err');
+        poblarAreaEnvios();
+        return;
+      }
+    }
+  }
   const detalleVal = ($('detalle-envio')?.value||'').trim();
 
   /* Nombres estandarizados: NRO_MES_MES_AREA_AÑO (+ sufijo según tipo) */
@@ -7182,6 +7264,7 @@ function renderAdmin(docs) {
 
   $('filtro-resultado').textContent = `${docs.length} registro${docs.length!==1?'s':''} encontrado${docs.length!==1?'s':''}`;
   renderRegistroEnvios();
+  { const pp = $('panel-pendientes-envio'); if (pp) pp.style.display = esAdmin() ? '' : 'none'; }
 }
 
 /* ══════════════════════════════════
@@ -7341,6 +7424,159 @@ async function exportarRegistroEnvios() {
 window.renderRegistroEnvios = renderRegistroEnvios;
 window.pintarRegistroEnvios = pintarRegistroEnvios;
 window.exportarRegistroEnvios = exportarRegistroEnvios;
+
+/* ══════════════════════════════════
+   PENDIENTES DE ENVÍO — últimos 3 meses reportados (solo administrador)
+   Por área y mes: enviado / tardío / falta (venció el plazo) / en plazo /
+   sin registro. Áreas obligadas = las del catálogo con al menos un acceso
+   activo. Se genera al pulsar el botón (lee novedades solo de las áreas que
+   no enviaron, y lo guarda en caché por mes mientras la página siga abierta).
+══════════════════════════════════ */
+let _pendFilas = [], _pendMeses = [];
+const _pendNovCache = new Map();   // "periodo|area" -> true si tiene registro ese mes
+
+function _pendNombreMes(p) {
+  const [a, m] = p.split('-').map(Number);
+  return `${MESES_FILTRO[m - 1]} ${a}`;
+}
+
+async function generarPendientesEnvio() {
+  if (!esAdmin()) return;
+  const btn = $('btn-pend-generar'), tabla = $('pend-tabla'), res = $('pend-resumen');
+  if (btn) { btn.disabled = true; btn.textContent = 'Generando...'; }
+  if (tabla) tabla.innerHTML = '<tr><td colspan="7" class="td-vacio">Leyendo envíos y áreas...</td></tr>';
+  try {
+    await cargarExencionesAtraso();
+    const [catalogo, contactos] = await Promise.all([obtenerAreasNovedades(), cargarContactosPorArea()]);
+    const areas = [...new Set(catalogo.map(a => String(a || '').trim()).filter(Boolean))]
+      .filter(a => contactos.has(a.toLowerCase())).sort((a, b) => a.localeCompare(b, 'es'));
+    const actual = obtenerFechaParts().periodo;
+    const hoyISO = fechaHoyISO();
+    const limite = diaLimiteInformeEntrega();
+    _pendMeses = [3, 2, 1].map(n => desplazarPeriodo(actual, -n));
+
+    const porMes = {};
+    for (const p of _pendMeses) {
+      const entregas = await obtenerEntregasDeMesReportado(p);
+      const envios = resumirEnviosPorArea(entregas, p);
+      const vencido = hoyISO > `${desplazarPeriodo(p, 1)}-${String(limite).padStart(2, '0')}`;
+      // áreas sin envío: ¿tuvieron registro (nómina) ese mes?
+      const sinEnvio = areas.filter(a => !envios.has(a.toLowerCase()) && !_pendNovCache.has(`${p}|${a}`));
+      for (let i = 0; i < sinEnvio.length; i += 25) {
+        await Promise.all(sinEnvio.slice(i, i + 25).map(async a => {
+          let tiene = true;   // ante un error de lectura no se marca "sin registro"
+          try {
+            const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', a, p, 'datos'));
+            tiene = snap.exists() && (snap.data().agentes || []).length > 0;
+          } catch (e) {}
+          _pendNovCache.set(`${p}|${a}`, tiene);
+        }));
+      }
+      porMes[p] = { envios, vencido };
+    }
+
+    _pendFilas = areas.map(area => {
+      const k = area.toLowerCase();
+      const celdas = _pendMeses.map(p => {
+        const { envios, vencido } = porMes[p];
+        const e = envios.get(k);
+        if (e) return { est: e.tardio ? 'tardio' : 'enviado', fecha: e.fecha };
+        if (_pendNovCache.get(`${p}|${area}`) === false) return { est: 'sinreg', fecha: '' };
+        return { est: vencido ? 'falta' : 'plazo', fecha: '' };
+      });
+      const cont = contactos.get(k) || [];
+      return {
+        area, celdas,
+        debe: celdas.filter(c => c.est === 'falta').length,
+        enPlazo: celdas.filter(c => c.est === 'plazo').length,
+        excepcion: !!exencionAtrasoVigente(area),
+        correos: cont.map(c => c.correo).join(', '),
+        telefonos: [...new Set(cont.map(c => c.telefono).filter(Boolean))].join(', ')
+      };
+    }).sort((a, b) => (b.debe - a.debe) || (b.enPlazo - a.enPlazo) || a.area.localeCompare(b.area, 'es'));
+    pintarPendientesEnvio();
+  } catch (e) {
+    console.error(e);
+    if (tabla) tabla.innerHTML = '<tr><td colspan="7" class="td-vacio">No se pudo generar el informe. Intente de nuevo.</td></tr>';
+    if (res) res.textContent = '';
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 Generar informe'; }
+  }
+}
+
+function _pendFilasFiltradas() {
+  const f = $('pend-filtro')?.value || '';
+  const q = ($('pend-buscar')?.value || '').trim().toLowerCase();
+  return _pendFilas.filter(r => {
+    if (f === 'deben' && !r.debe) return false;
+    if (q && !`${r.area} ${r.correos}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+const _PEND_ETIQ = { enviado: 'Enviado', tardio: 'Enviado · tardío', falta: 'Falta', plazo: 'En plazo', sinreg: 'Sin registro' };
+
+function _pendCeldaHTML(c) {
+  const est = c.est;
+  if (est === 'enviado') return `<span class="badge-activo">✅ Enviado</span>${c.fecha ? `<div class="td-email">${_escRegEnv(c.fecha)}</div>` : ''}`;
+  if (est === 'tardio')  return `<span class="badge-archivado">⚠️ Tardío</span>${c.fecha ? `<div class="td-email">${_escRegEnv(c.fecha)}</div>` : ''}`;
+  if (est === 'falta')   return '<span style="color:var(--red);font-weight:700;">❌ Falta</span>';
+  if (est === 'plazo')   return '<span style="color:#b45309;font-weight:600;">⏳ En plazo</span>';
+  return '<span style="color:#9ca3af;">— Sin registro</span>';
+}
+
+function pintarPendientesEnvio() {
+  const tabla = $('pend-tabla'), res = $('pend-resumen'), th = $('pend-encabezados');
+  if (!tabla) return;
+  if (th) th.innerHTML = '<th>#</th><th>Área</th>' + _pendMeses.map(p => `<th>${_pendNombreMes(p)}</th>`).join('') + '<th>Meses que debe</th><th>Contacto</th>';
+  const total = _pendFilas.length;
+  const al = _pendFilas.filter(r => !r.debe).length;
+  const d = n => _pendFilas.filter(r => r.debe === n).length;
+  const faltan = _pendFilas.reduce((s, r) => s + r.debe, 0);
+  if (res) res.innerHTML = `<strong>${al}</strong> de ${total} áreas sin meses vencidos · deben 1 mes: <strong>${d(1)}</strong> · 2 meses: <strong>${d(2)}</strong> · 3 meses: <strong>${d(3)}</strong> · envíos que faltan: <strong>${faltan}</strong>`;
+  const filas = _pendFilasFiltradas();
+  tabla.innerHTML = filas.length ? filas.map((r, i) => `
+    <tr>
+      <td class="td-n">${i + 1}</td>
+      <td><span class="badge-area">${_escRegEnv(r.area)}</span>${r.excepcion ? '<div class="td-email" title="Tiene excepción vigente del Informe de Atraso (no exime de enviar)">🛡️ excepción de atraso</div>' : ''}</td>
+      ${r.celdas.map(c => `<td>${_pendCeldaHTML(c)}</td>`).join('')}
+      <td style="font-weight:700;${r.debe ? 'color:var(--red);' : ''}">${r.debe || '—'}</td>
+      <td><div class="td-email">${_escRegEnv(r.correos) || '—'}</div><div class="td-email">${_escRegEnv(r.telefonos)}</div></td>
+    </tr>`).join('')
+    : '<tr><td colspan="7" class="td-vacio">Sin resultados</td></tr>';
+}
+
+async function exportarPendientesEnvio() {
+  const filas = _pendFilasFiltradas();
+  if (!filas.length) { toast('No hay filas para exportar', 'err'); return; }
+  if (!window.XLSX) {
+    await new Promise((ok, rej) => {
+      const sc = document.createElement('script');
+      sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+      sc.onload = ok; sc.onerror = rej; document.head.appendChild(sc);
+    });
+  }
+  const data = filas.map((r, i) => {
+    const o = { '#': i + 1, 'Área': r.area };
+    _pendMeses.forEach((p, j) => {
+      const c = r.celdas[j];
+      o[_pendNombreMes(p)] = _PEND_ETIQ[c.est] + (c.fecha ? ` (${c.fecha})` : '');
+    });
+    o['Meses que debe'] = r.debe;
+    o['Correo(s)'] = r.correos || '—';
+    o['Teléfono(s)'] = r.telefonos || '—';
+    return o;
+  });
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(data);
+  ws['!cols'] = [{wch:4},{wch:28},{wch:26},{wch:26},{wch:26},{wch:14},{wch:40},{wch:20}];
+  XLSX.utils.book_append_sheet(wb, ws, 'Pendientes de envío');
+  XLSX.writeFile(wb, `pendientes_envio_${obtenerFechaParts().periodo}.xlsx`);
+  toast('Informe exportado ✓');
+}
+window.generarPendientesEnvio = generarPendientesEnvio;
+window.pintarPendientesEnvio = pintarPendientesEnvio;
+window.exportarPendientesEnvio = exportarPendientesEnvio;
 
 function renderizarControlesPaginacion(contenedorId, totalItems, paginaActual, funcCambiarPagina) {
   const totalPaginas = Math.max(1, Math.ceil(totalItems / POR_PAGINA_ENVIOS));
@@ -13567,6 +13803,7 @@ window.guardarConfigCierre          = guardarConfigCierre;
 window.prepararMesEnTodasLasAreas   = prepararMesEnTodasLasAreas;
 window.crearMesesAnteriores         = crearMesesAnteriores;
 window.aplicarExencionAtraso        = aplicarExencionAtraso;
+window.obtenerAreasPermitidasEnvio = obtenerAreasPermitidasEnvio;
 window.renderizarPanelExencion     = renderizarPanelExencion;
 window.iniciarPanelExencionAtraso   = iniciarPanelExencionAtraso;
 window.agregarAreasSinEnvioExencion = agregarAreasSinEnvioExencion;

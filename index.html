@@ -380,6 +380,7 @@
             <input type="hidden" id="area-select" value="">
             <div id="area-select-lista" style="display:none;position:absolute;top:100%;left:0;right:0;margin-top:4px;background:var(--white);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shl);max-height:240px;overflow-y:auto;z-index:600;"></div>
           </div>
+          <div id="area-envio-aviso" style="display:none;font-size:12px;margin-top:5px;"></div>
         </div>
 
         <div class="form-field">
@@ -717,6 +718,38 @@
             <tbody id="reg-env-tabla"><tr><td colspan="7" class="td-vacio">Cargando...</td></tr></tbody>
           </table>
         </div>
+      </div>
+
+      <div id="panel-pendientes-envio" style="display:none;">
+      <div class="sec-titulo">🚩 Pendientes de envío — últimos 3 meses</div>
+      <div class="panel-white" style="margin-bottom:20px;padding:16px 20px;">
+        <p style="font-size:12px;color:var(--txt2);margin-bottom:12px;">
+          Muestra, por área, el estado del informe de cada uno de los <strong>tres últimos meses reportados</strong>.
+          Se consideran las áreas con al menos un acceso activo. <strong>Falta</strong> = venció el plazo; <strong>En plazo</strong> = aún no vence;
+          <strong>Sin registro</strong> = el área no tuvo nómina ese mes.
+        </p>
+        <div class="filtros-grid">
+          <div class="filtro-campo"><label>Mostrar</label>
+            <select id="pend-filtro" class="filtro-select" onchange="pintarPendientesEnvio()">
+              <option value="">Todas las áreas</option>
+              <option value="deben">Solo las que deben</option>
+            </select></div>
+          <div class="filtro-campo"><label>Buscar</label><input id="pend-buscar" type="text" placeholder="Área o correo..." class="filtro-input" oninput="pintarPendientesEnvio()"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0;flex-wrap:wrap;gap:8px;">
+          <span id="pend-resumen" class="filtro-resultado">Pulse «Generar informe».</span>
+          <div style="display:flex;gap:8px;">
+            <button class="btn-acc btn-acc-blue" id="btn-pend-generar" onclick="generarPendientesEnvio()">🔄 Generar informe</button>
+            <button class="btn-acc btn-acc-green" onclick="exportarPendientesEnvio()">📥 Exportar Excel</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr id="pend-encabezados"><th>#</th><th>Área</th><th>Mes 1</th><th>Mes 2</th><th>Mes 3</th><th>Meses que debe</th><th>Contacto</th></tr></thead>
+            <tbody id="pend-tabla"><tr><td colspan="7" class="td-vacio">Sin generar</td></tr></tbody>
+          </table>
+        </div>
+      </div>
       </div>
 
       <div class="sec-titulo">Quiénes enviaron archivos</div>
@@ -2488,6 +2521,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261208f"></script>
+<script type="module" src="app.js?v=20261209b"></script>
 </body>
 </html>
