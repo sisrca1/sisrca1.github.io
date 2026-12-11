@@ -694,11 +694,46 @@
         </div>
       </div>
 
-      <div class="sec-titulo">📋 Registro de envíos por mes</div>
+      <div id="panel-pendientes-envio" style="display:none;">
+      <div class="sec-titulo">🚩 Pendientes de envío — últimos 3 meses</div>
       <div class="panel-white" style="margin-bottom:20px;padding:16px 20px;">
         <p style="font-size:12px;color:var(--txt2);margin-bottom:12px;">
-          Elija el <strong>mes reportado</strong> para ver qué áreas enviaron, quién, cuándo, y cuáles faltan.
-          Solo considera los envíos cargados en esta pestaña (los más recientes; use «Cargar historial completo» si necesita meses antiguos).
+          Muestra, por área, el estado del informe de cada uno de los <strong>tres últimos meses reportados</strong>.
+          Se consideran las áreas con al menos un acceso activo. <strong>Falta</strong> = venció el plazo; <strong>En plazo</strong> = aún no vence;
+          <strong>Sin registro</strong> = el área no tuvo nómina ese mes.
+        </p>
+        <div class="filtros-grid">
+          <div class="filtro-campo"><label>Mostrar</label>
+            <select id="pend-filtro" class="filtro-select" onchange="pintarPendientesEnvio()">
+              <option value="">Todas las áreas</option>
+              <option value="deben">Solo las que deben</option>
+            </select></div>
+          <div class="filtro-campo"><label>Buscar</label><input id="pend-buscar" type="text" placeholder="Área o correo..." class="filtro-input" oninput="pintarPendientesEnvio()"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0;flex-wrap:wrap;gap:8px;">
+          <span id="pend-resumen" class="filtro-resultado">Pulse «Generar informe».</span>
+          <div style="display:flex;gap:8px;">
+            <button class="btn-acc btn-acc-blue" id="btn-pend-generar" onclick="generarPendientesEnvio()">🔄 Generar informe</button>
+            <button class="btn-acc btn-acc-green" onclick="exportarPendientesEnvio()">📥 Exportar Excel</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr id="pend-encabezados"><th>#</th><th>Área</th><th>Mes 1</th><th>Mes 2</th><th>Mes 3</th><th>Meses que debe</th><th>Contacto</th></tr></thead>
+            <tbody id="pend-tabla"><tr><td colspan="7" class="td-vacio">Sin generar</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      </div>
+
+      <div id="panel-carga-masiva" style="display:none;">
+      <div class="sec-titulo">📎 Carga masiva de informes firmados</div>
+      <div class="panel-white" style="margin-bottom:20px;padding:16px 20px;">
+        <p style="font-size:12px;color:var(--txt2);margin-bottom:12px;">
+          Suba varios PDF firmados de una vez, incluso de meses distintos. El <strong>área, el mes y el año</strong> se leen del nombre
+          (formato <em>11_NOVIEMBRE_MANABIECU911_2026</em>) y puede corregirlos en la lista. Cada archivo se guarda en la carpeta Drive
+          del área y queda registrado como envío de su <strong>mes reportado</strong>, con su <strong>fecha de recepción</strong>
+          (la misma regla de siempre: hoy si es el mes en curso; en meses cerrados, el último día del plazo). No se envían correos.
         </p>
         <div class="filtros-grid">
           <div class="filtro-campo"><label>Mes por defecto (si el nombre no trae el mes)</label>
@@ -2520,6 +2555,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261211f"></script>
+<script type="module" src="app.js?v=20261211g"></script>
 </body>
 </html>
