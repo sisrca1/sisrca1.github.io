@@ -225,8 +225,9 @@
           </div>
         </div>
         <button class="btn-acc btn-acc-blue" id="btn-generar-reporte-prueba" onclick="generarReportePrueba()">
-          <span id="reporte-prueba-btn-txt">📄 Generar Reporte</span>
+          <span id="reporte-prueba-btn-txt">📄 Generar PDF</span>
         </button>
+        <button class="btn-acc btn-acc-green" id="btn-descargar-excel-novedades" onclick="descargarExcelNovedades()" style="display:none;margin-left:8px;">📥 Descargar Excel</button>
       </div>
 
 
@@ -244,7 +245,7 @@
 
         <div id="cierre-mes-aviso-usuario" class="info-badge" style="display:none;">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-          El administrador es quien genera el reporte mensual (Excel/PDF) de este mes.
+          El administrador es quien genera el reporte mensual (PDF) de este mes.
         </div>
 
         <div id="cierre-mes-form-admin" style="display:none;">
@@ -265,7 +266,7 @@
           </div>
           <button id="cierre-mes-btn-principal" class="btn-acc btn-acc-blue" onclick="cerrarYExportarMes()">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span id="cierre-mes-btn-principal-txt">Cerrar mes y exportar (Excel + PDF)</span>
+            <span id="cierre-mes-btn-principal-txt">Cerrar mes y generar PDF</span>
           </button>
         </div>
       </div>
@@ -1289,7 +1290,7 @@
                 <select id="resumen-efectivo-anio" class="filtro-select"></select>
               </div>
               <button class="btn-acc btn-acc-blue" id="btn-reporte-general-efectivo" onclick="generarReporteGeneralEfectivos()" style="margin-top:18px;">
-                📄 Generar Reporte General (Excel + PDF)
+                📄 Generar Reporte General
               </button>
             </div>
           </div>
@@ -2521,6 +2522,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261209b"></script>
+<script type="module" src="app.js?v=20261210a"></script>
 </body>
 </html>

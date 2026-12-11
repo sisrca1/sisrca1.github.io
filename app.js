@@ -1794,12 +1794,15 @@ async function cargarNovedadesActuales() {
         });
       };
 
-      if (esAdmin() || tienePermisoAccion('reporte_elegir_mes')) {
+      // Botón de Excel: solo administrador y supervisor
+      $('btn-descargar-excel-novedades').style.display = puedeDescargarExcelNovedades() ? 'inline-flex' : 'none';
+
+      if (esAdmin() || esSupervisor() || tienePermisoAccion('reporte_elegir_mes')) {
         show('admin-generar-reporte');
         $('admin-generar-reporte').style.display = 'block';
         show('reporte-prueba-selectores');
         $('reporte-prueba-selectores').style.display = 'grid';
-        $('reporte-prueba-btn-txt').textContent = '📄 Generar Reporte';
+        $('reporte-prueba-btn-txt').textContent = '📄 Generar PDF';
         $('btn-generar-reporte-prueba').disabled = false;
         $('btn-generar-reporte-prueba').style.opacity = '';
         $('btn-generar-reporte-prueba').style.cursor = '';
@@ -1845,8 +1848,8 @@ async function cargarNovedadesActuales() {
         fijarEstadoCamposReporte(false);
       }
 
-      // El supervisor solo observa: aunque el estado anterior lo habilite, nunca puede
-      // generar el reporte desde acá — todo lo maneja en modo lectura.
+      // El supervisor no genera el PDF desde acá (perfil de solo lectura); sí puede
+      // elegir área, mes y año para descargar el Excel.
       if (esSupervisor()) {
         $('btn-generar-reporte-prueba').disabled = true;
         $('btn-generar-reporte-prueba').style.opacity = '0.5';
@@ -3544,7 +3547,7 @@ function mostrarCierreMes(area, periodo, data, bloqueante = true, cfg = null) {
           : 'Ha alcanzado el máximo de intentos permitidos. Por favor, comuníquese con soporte técnico para continuar.';
       }
     }
-    if (btnPrincipalTxt) btnPrincipalTxt.textContent = 'Volver a generar reporte (Excel + PDF)';
+    if (btnPrincipalTxt) btnPrincipalTxt.textContent = 'Volver a generar PDF';
     if (btnPrincipal) {
       const agotado = intentosRestantes <= 0;
       btnPrincipal.disabled = agotado;
@@ -3571,7 +3574,7 @@ function mostrarCierreMes(area, periodo, data, bloqueante = true, cfg = null) {
       descForm.style.display = 'block';
     }
     if (avisoIntentos) avisoIntentos.style.display = 'none';
-    if (btnPrincipalTxt) btnPrincipalTxt.textContent = 'Cerrar mes y exportar (Excel + PDF)';
+    if (btnPrincipalTxt) btnPrincipalTxt.textContent = 'Cerrar mes y generar PDF';
     if (btnPrincipal) { btnPrincipal.disabled = false; btnPrincipal.style.opacity = ''; btnPrincipal.style.cursor = ''; }
     $('cierre-elaborado-por').style.pointerEvents = '';
     $('cierre-elaborado-por').style.opacity = '';
@@ -3732,6 +3735,48 @@ function poblarSelectoresReportePrueba() {
   }
 }
 
+/* El Excel del reporte de novedades es exclusivo del Administrador y del
+   Supervisor. Todos los demás usuarios reciben únicamente el PDF. */
+function puedeDescargarExcelNovedades() {
+  return !!(esAdmin() || esSupervisor());
+}
+
+// Botón "Descargar Excel" del panel Generar Reporte: solo lee y descarga.
+// No cierra el mes, no gasta intentos y las firmas son opcionales.
+async function descargarExcelNovedades() {
+  if (!puedeDescargarExcelNovedades()) {
+    toast('❌ La descarga en Excel es exclusiva del administrador y del supervisor', 'err');
+    return;
+  }
+  const mes = $('reporte-prueba-mes').value;
+  const anio = $('reporte-prueba-anio').value;
+  const area = $('reporte-prueba-area').value || areaActual;
+  if (!mes || !anio) { toast('Elija mes y año', 'err'); return; }
+  if (!area) { toast('Elija un área primero', 'err'); return; }
+
+  const periodo = `${anio}-${mes}`;
+  const btn = $('btn-descargar-excel-novedades');
+  btn.disabled = true;
+  try {
+    toast('⏳ Generando Excel...', 'ok');
+    const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', area, periodo, 'datos'));
+    const data = snap.exists() ? snap.data() : {};
+    if (!data.agentes) data.agentes = [];
+    // Si no se eligieron firmas, se usan las del informe ya generado (si existe)
+    const elaboradoPor = $('reporte-prueba-elaborado-por').value.trim() || data.elaboradoPor || '';
+    const responsable  = $('reporte-prueba-responsable').value.trim() || data.responsable || '';
+    await exportarNovedadesExcel(data, area, periodo, elaboradoPor, responsable);
+    toast(data.agentes.length
+      ? `✅ Excel de ${area} (${periodo}) descargado`
+      : `⚠️ ${area} no tiene novedades en ${periodo} — el Excel salió en blanco`, 'ok');
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function generarReportePrueba() {
   const mes = $('reporte-prueba-mes').value;
   const anio = $('reporte-prueba-anio').value;
@@ -3764,7 +3809,6 @@ async function generarReportePrueba() {
     if (data.agentes.length === 0) {
       toast(`⚠️ ${areaReporte} no tiene novedades cargadas en ${periodo} — se generará el reporte en blanco`, 'ok');
     }
-    await exportarNovedadesExcel(data, areaReporte, periodo, elaboradoPor, responsable);
     await exportarNovedadesPDF(data, areaReporte, periodo, elaboradoPor, responsable);
 
     toast(`✅ Reporte de ${areaReporte} (${periodo}) generado — no se modificó el estado del mes`, 'ok');
@@ -4893,7 +4937,6 @@ async function cerrarYExportarMes() {
         `Reporte de ${periodo} regenerado por ${usuario.email} (intento ${nuevoConteo} de ${MAX_INTENTOS_REPORTE})` +
         (cambioFirmas ? ` — firmas corregidas: «${elaboradoAnterior}» / «${responsableAnterior}» → «${nuevoElaborado}» / «${nuevoResponsable}»` : ''));
 
-      await exportarNovedadesExcel(data, area, periodo, nuevoElaborado, nuevoResponsable);
       await exportarNovedadesPDF(data, area, periodo, nuevoElaborado, nuevoResponsable);
 
       toast('✅ Reporte regenerado', 'ok');
@@ -4954,7 +4997,6 @@ async function cerrarYExportarMes() {
     data.elaboradoPor = elaboradoPor;
     data.responsable = responsable;
 
-    await exportarNovedadesExcel(data, area, periodo, elaboradoPor, responsable);
     await exportarNovedadesPDF(data, area, periodo, elaboradoPor, responsable);
 
     toast('✅ Mes cerrado y reporte exportado', 'ok');
@@ -12385,7 +12427,7 @@ async function generarReporteGeneralEfectivos() {
     const dataGeneral = { agentes: ordenarAgentesPorGrado(todosLosAgentes) };
 
     // esGeneral=true → sin sección de firmas, no requiere "Elaborado por"/"Responsable"
-    await exportarNovedadesExcel(dataGeneral, 'REPORTE GENERAL', periodo, '', '', true);
+    if (puedeDescargarExcelNovedades()) await exportarNovedadesExcel(dataGeneral, 'REPORTE GENERAL', periodo, '', '', true);
     await exportarNovedadesPDF(dataGeneral, 'REPORTE GENERAL', periodo, '', '', true);
 
     toast(`✅ Reporte general generado — ${todosLosAgentes.length} efectivos de ${areasConDatos} área${areasConDatos === 1 ? '' : 's'}`, 'ok');
@@ -13696,6 +13738,7 @@ window.cerrarSelectorPersona        = cerrarSelectorPersona;
 window.filtrarListaPersonal         = filtrarListaPersonal;
 window.elegirPersona                = elegirPersona;
 window.generarReportePrueba         = generarReportePrueba;
+window.descargarExcelNovedades      = descargarExcelNovedades;
 window.marcarAreaReporteManual       = marcarAreaReporteManual;
 window.habilitarProrrogaCierre       = habilitarProrrogaCierre;
 window.retirarProrrogaCierre         = retirarProrrogaCierre;
