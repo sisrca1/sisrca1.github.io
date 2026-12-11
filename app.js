@@ -5329,7 +5329,7 @@ async function exportarNovedadesExcel(data, area, periodo, elaboradoPor, respons
    EXPORTAR — PDF (formato oficial)
 ═════════════════════════════════════════ */
 
-async function exportarNovedadesPDF(data, area, periodo, elaboradoPor, responsable, esGeneral = false) {
+async function exportarNovedadesPDF(data, area, periodo, elaboradoPor, responsable, esGeneral = false, devolverBlob = false) {
   if (!window.jspdf) {
     await new Promise((res, rej) => {
       const s = document.createElement('script');
@@ -5571,6 +5571,8 @@ async function exportarNovedadesPDF(data, area, periodo, elaboradoPor, responsab
     doc.text(`Página ${p} de ${totalPaginas}`, anchoPagina - 12, altoPagina - 4, { align: 'right' });
   }
 
+  // devolverBlob: se usa para mostrar el informe en una ventana emergente sin descargarlo
+  if (devolverBlob) return doc.output('blob');
   doc.save(`novedades_${esGeneral ? 'REPORTE_GENERAL' : area}_${periodo}.pdf`);
 }
 
@@ -13359,7 +13361,9 @@ function renderizarLlenadoMes() {
       const contacto = f.contactos.map(c => mantEsc(c.correo) + (c.telefono ? ' · 📞 ' + mantEsc(c.telefono) : '')).join('<br>');
       return `<tr>
         <td>${mantEsc(f.area)}</td>
-        <td><span class="llm-badge" style="color:${e.color};background:${e.color}22">${e.icono} ${e.etiqueta}</span></td>
+        <td>${(f.estado === 'generado' && puedeVerInformeGenerado())
+          ? `<button type="button" class="llm-badge" style="color:${e.color};background:${e.color}22;border:1px solid ${e.color}66;cursor:pointer;font-family:inherit;" title="Ver el informe generado" onclick="verInformeGenerado(${llenadoMesCache.filas.indexOf(f)})">👁 ${e.icono} ${e.etiqueta}</button>`
+          : `<span class="llm-badge" style="color:${e.color};background:${e.color}22">${e.icono} ${e.etiqueta}</span>`}</td>
         <td style="text-align:center">${f.estado === 'sin' ? '—' : `${f.diasLlenos}/${f.total}`}</td>
         <td>${mantEsc(f.pendientes)}</td>
         <td style="text-align:center">${f.intentosUsados === null ? '—' : `${f.intentosUsados} de ${MAX_INTENTOS_REPORTE}`}</td>
@@ -13377,6 +13381,61 @@ function celdasEnvioLlenado(e) {
     <td>${mantEsc(e.nombre) || '—'}<br><small style="color:var(--txt3)">${mantEsc(e.email)}</small></td>
     <td style="white-space:nowrap">${mantEsc(e.fecha)}<br><small style="color:var(--txt3)">${mantEsc(e.hora)}</small></td>`;
 }
+
+
+/* ── Ver el informe generado en una ventana emergente (solo administrador y supervisor) ──
+   El PDF no se guarda como archivo: se reconstruye con los datos y las firmas que quedaron
+   al cerrar el mes. No cambia el estado, no gasta intentos y no escribe nada. */
+const puedeVerInformeGenerado = () => !!(esAdmin() || esSupervisor());
+let _visorInformeUrl = null, _visorInformeNombre = '', _visorInformeCargando = false;
+
+async function verInformeGenerado(idx) {
+  if (!puedeVerInformeGenerado()) { toast('❌ Esta opción es solo para el administrador y el supervisor', 'err'); return; }
+  const fila = llenadoMesCache && llenadoMesCache.filas[idx];
+  if (!fila || _visorInformeCargando) return;
+  const area = fila.area, periodo = llenadoMesCache.periodo;
+  _visorInformeCargando = true;
+  try {
+    toast('⏳ Preparando el informe...', 'ok');
+    const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', area, periodo, 'datos'));
+    const data = snap.exists() ? snap.data() : null;
+    if (!data || !(data.agentes || []).length) { toast('⚠️ No hay datos para armar el informe de esa área', 'err'); return; }
+    const blob = await exportarNovedadesPDF(data, area, periodo, data.elaboradoPor || '', data.responsable || '', false, true);
+    cerrarVisorInforme();
+    _visorInformeUrl = URL.createObjectURL(blob);
+    _visorInformeNombre = `novedades_${area}_${periodo}.pdf`;
+    $('visor-informe-titulo').textContent = `Informe de ${area}`;
+    $('visor-informe-sub').textContent = `Novedades de ${periodo}` + (data.elaboradoPor ? ` · Elaborado por ${data.elaboradoPor}` : '');
+    $('visor-informe-frame').src = _visorInformeUrl;
+    $('modal-visor-informe').style.display = 'flex';
+  } catch (e) {
+    console.error(e);
+    toast('❌ No se pudo armar el informe: ' + (e.message || e), 'err');
+  } finally {
+    _visorInformeCargando = false;
+  }
+}
+
+function cerrarVisorInforme() {
+  const m = $('modal-visor-informe'); if (m) m.style.display = 'none';
+  const fr = $('visor-informe-frame'); if (fr) fr.src = 'about:blank';
+  if (_visorInformeUrl) { URL.revokeObjectURL(_visorInformeUrl); _visorInformeUrl = null; }
+}
+
+function descargarInformeVisor() {
+  if (!_visorInformeUrl) return;
+  const a = document.createElement('a');
+  a.href = _visorInformeUrl; a.download = _visorInformeNombre;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+function abrirInformeVisorEnPestana() {
+  if (_visorInformeUrl) window.open(_visorInformeUrl, '_blank');
+}
+window.verInformeGenerado = verInformeGenerado;
+window.cerrarVisorInforme = cerrarVisorInforme;
+window.descargarInformeVisor = descargarInformeVisor;
+window.abrirInformeVisorEnPestana = abrirInformeVisorEnPestana;
 
 function filtrarLlenadoMes(clave) { llenadoMesFiltro = clave; renderizarLlenadoMes(); }
 
