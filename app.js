@@ -2535,8 +2535,18 @@ function filtrarTablaPorCodigo() {
 
 let solicitudDesbloqueoDiasActual = null; // array de días a solicitar
 
+// ¿El día ya está abierto por el modo de llenado vigente? (solo aplica al mes en curso)
+function _diaYaAbiertoPorModo(dia) {
+  return mesActual === obtenerFechaParts().periodo && diaEsEditable(dia);
+}
+
 async function solicitarDesbloqueo(dia) {
   try {
+    await obtenerConfigCierre();
+    if (_diaYaAbiertoPorModo(dia)) {
+      toast('ℹ️ Ese día ya está abierto: puede registrarlo directamente.', 'ok');
+      return;
+    }
     // Evitar duplicar una solicitud pendiente para el mismo día/área/usuario
     const solRef = window._fb.collection(db, 'solicitudes');
     const q = window._fb.query(
@@ -2566,8 +2576,9 @@ async function solicitarDesbloqueo(dia) {
 }
 
 async function solicitarDesbloqueoTodos() {
-  const dias = (diasPendientesActuales || []).slice().sort((a, b) => a - b);
-  if (!dias.length) return;
+  await obtenerConfigCierre();
+  const dias = (diasPendientesActuales || []).filter(d => !_diaYaAbiertoPorModo(d)).sort((a, b) => a - b);
+  if (!dias.length) { toast('ℹ️ Esos días ya están abiertos: puede registrarlos directamente.', 'ok'); return; }
 
   try {
     // Evitar duplicar una solicitud múltiple pendiente para la misma área/mes/usuario
@@ -2607,10 +2618,19 @@ async function confirmarSolicitudDesbloqueo() {
   const razon = $('solicitud-desbloqueo-razon').value.trim();
   if (!razon) { toast('Contale al administrador el motivo', 'err'); return; }
 
-  const dias = solicitudDesbloqueoDiasActual;
+  let dias = solicitudDesbloqueoDiasActual;
   if (!dias || !dias.length) return;
 
   try {
+    // La configuración pudo cambiar mientras el usuario escribía: se descartan los días ya abiertos
+    await obtenerConfigCierre(true);
+    dias = dias.filter(d => !_diaYaAbiertoPorModo(d));
+    if (!dias.length) {
+      toast('ℹ️ Esos días ya están abiertos por la configuración vigente. No hace falta solicitar desbloqueo.', 'ok');
+      cerrarModalSolicitudDesbloqueo();
+      cargarNovedadesActuales();
+      return;
+    }
     const datosSolicitud = {
       area: areaActual,
       correoUsuario: usuario.email,
@@ -6387,12 +6407,12 @@ async function subirPorFragmentos(sessionUrl, archivo, mime, onProgress) {
 
 /* tipo: 'archivo' (va a GENERAL/MES/ÁREA) o 'comprobante' (va a COMPROBANTES).
    Devuelve { link, carpetaId }. */
-async function subirADriveViaScript(archivo, nombreFinal, { tipo = 'archivo', area = '', onProgress = () => {} } = {}) {
+async function subirADriveViaScript(archivo, nombreFinal, { tipo = 'archivo', area = '', onProgress = () => {}, mesTexto = '' } = {}) {
   if (!archivo || !archivo.size) throw new Error(`El archivo "${nombreFinal}" está vacío.`);
   const ext  = (nombreFinal.split('.').pop() || '').toLowerCase();
   const mime = archivo.type || mimeTypePorExtension(ext);
   const mesRep = obtenerMesReporte();
-  const mes = `${MESES_ES[mesRep.getMonth()]} ${mesRep.getFullYear()}`;
+  const mes = mesTexto || `${MESES_ES[mesRep.getMonth()]} ${mesRep.getFullYear()}`;
   const datosBase = { tipo, area, mes, nombre: nombreFinal, mime, tamano: archivo.size };
 
   onProgress(2);
@@ -7404,6 +7424,7 @@ function renderAdmin(docs) {
   $('filtro-resultado').textContent = `${docs.length} registro${docs.length!==1?'s':''} encontrado${docs.length!==1?'s':''}`;
   renderRegistroEnvios();
   { const pp = $('panel-pendientes-envio'); if (pp) pp.style.display = esAdmin() ? '' : 'none'; }
+  { const cm = $('panel-carga-masiva'); if (cm) { cm.style.display = esAdmin() ? '' : 'none'; if (esAdmin()) { try { iniciarPanelCargaMasiva(); } catch (e) { console.warn(e); } } } }
 }
 
 /* ══════════════════════════════════
@@ -7716,6 +7737,307 @@ async function exportarPendientesEnvio() {
 window.generarPendientesEnvio = generarPendientesEnvio;
 window.pintarPendientesEnvio = pintarPendientesEnvio;
 window.exportarPendientesEnvio = exportarPendientesEnvio;
+
+/* ══════════════════════════════════
+   CARGA MASIVA DE INFORMES FIRMADOS — solo administrador
+   Sube varios PDF a la vez a la carpeta Drive de cada área (mismo Apps Script que
+   los envíos normales). El área, el mes y el año se leen del nombre del archivo
+   (formato NN_MES_AREA_AÑO, p. ej. 11_NOVIEMBRE_MANABIECU911_2026); cada archivo
+   queda registrado como envío de su mes reportado con su fecha de recepción.
+   No envía correos ni genera comprobante.
+══════════════════════════════════ */
+let _cmFilas = [];
+let _cmEnCurso = false;
+let _cmAreas = [];
+let _cmEnviosPorMes = new Map();   // periodo -> Map(area en minúsculas -> resumen)
+let _cmIniciado = false;
+let _cmSecuencia = 0;
+const CM_MAX_BYTES = 30 * 1024 * 1024;
+
+const _cmNorm = t => normalizarParaArchivo(t);
+const _cmNombreMes = p => { const [a, m] = p.split('-').map(Number); return `${MESES_ES[m - 1].charAt(0) + MESES_ES[m - 1].slice(1).toLowerCase()} ${a}`; };
+const _cmUltimoPeriodoReportable = () => desplazarPeriodo(obtenerFechaParts().periodo, -1);
+
+async function iniciarPanelCargaMasiva() {
+  if (!esAdmin() || _cmIniciado) return;
+  _cmIniciado = true;
+  const sel = $('cm-mes'); if (!sel) return;
+  const actual = obtenerFechaParts().periodo;
+  sel.innerHTML = '';
+  for (let i = 1; i <= 12; i++) {
+    const p = desplazarPeriodo(actual, -i);
+    const o = document.createElement('option'); o.value = p;
+    o.textContent = _cmNombreMes(p) + (i === 1 ? ' (mes pasado)' : '');
+    sel.appendChild(o);
+  }
+  try {
+    _cmAreas = (await obtenerAreasNovedades()).map(a => String(a || '').trim()).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'));
+  } catch (e) { _cmAreas = []; }
+  const dl = $('cm-areas-datalist');
+  if (dl) dl.innerHTML = _cmAreas.map(a => `<option value="${mantEsc(a)}"></option>`).join('');
+  _cmPintar();
+}
+
+// Ventana de fechas válidas: el mes siguiente al reportado, hasta hoy como máximo
+function _cmVentanaFechas(periodo) {
+  const sig = desplazarPeriodo(periodo, 1), [a, m] = sig.split('-').map(Number);
+  const ultimo = new Date(a, m, 0).getDate();
+  const min = `${sig}-01`;
+  let max = `${sig}-${String(ultimo).padStart(2, '0')}`;
+  const hoy = fechaHoyISO();
+  if (hoy < max) max = hoy;
+  return { min, max, sig };
+}
+
+// Mes en curso de recepción: hoy. Meses ya cerrados: el último día del plazo (a tiempo).
+function _cmFechaDefecto(periodo) {
+  const v = _cmVentanaFechas(periodo), hoy = fechaHoyISO();
+  let def = (v.sig === hoy.slice(0, 7)) ? hoy : `${v.sig}-${String(diaLimiteInformeEntrega()).padStart(2, '0')}`;
+  if (def > v.max) def = v.max;
+  if (def < v.min) def = v.min;
+  return def;
+}
+
+const _CM_MESES_NOMBRE = ['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
+
+// Lee NN_MES_AREA_AÑO del nombre. Devuelve { periodo, area, aviso } (campos vacíos si no se pudo)
+function _cmInterpretarNombre(nombreArchivo) {
+  const limpio = String(nombreArchivo).replace(/\.pdf$/i, '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+  const re = new RegExp('^\\s*(\\d{1,2})[_\\s-]+(' + _CM_MESES_NOMBRE.join('|') + ')[_\\s-]+(.+?)[_\\s-]+(20\\d{2})(?!\\d)');
+  const m = limpio.match(re);
+  if (!m) return { periodo: '', area: _cmDetectarArea(nombreArchivo), aviso: '' };
+  const idx = _CM_MESES_NOMBRE.indexOf(m[2]) + 1;
+  const periodo = `${m[4]}-${String(idx).padStart(2, '0')}`;
+  let area = '';
+  const an = _cmNorm(m[3]);
+  area = _cmAreas.find(a => _cmNorm(a) === an) || _cmDetectarArea(m[3]) || '';
+  const aviso = (parseInt(m[1], 10) !== idx) ? `El número ${m[1]} no coincide con ${m[2]}` : '';
+  return { periodo, area, aviso };
+}
+
+function _cmDetectarArea(nombreArchivo) {
+  const nf = _cmNorm(String(nombreArchivo).replace(/\.pdf$/i, ''));
+  if (!nf) return '';
+  let mejor = null, empate = false;
+  for (const a of _cmAreas) {
+    const an = _cmNorm(a);
+    if (an.length < 3) continue;
+    let puntos = 0;
+    if (nf === an) puntos = 10000 + an.length;
+    else if (nf.includes(an)) puntos = 1000 + an.length;
+    else if (nf.length >= 4 && an.includes(nf)) puntos = 100 + nf.length;
+    if (!puntos) continue;
+    if (!mejor || puntos > mejor.puntos) { mejor = { area: a, puntos }; empate = false; }
+    else if (puntos === mejor.puntos) empate = true;
+  }
+  return (mejor && !empate) ? mejor.area : '';
+}
+
+async function _cmAsegurarEnvios() {
+  const periodos = [...new Set(_cmFilas.map(f => f.periodo).filter(Boolean))].filter(p => !_cmEnviosPorMes.has(p));
+  for (const p of periodos) {
+    try { _cmEnviosPorMes.set(p, resumirEnviosPorArea(await obtenerEntregasDeMesReportado(p), p)); }
+    catch (e) { console.warn('Carga masiva: no se pudieron leer los envíos de', p, e); _cmEnviosPorMes.set(p, new Map()); }
+  }
+}
+
+async function cambiarMesCargaMasiva() {
+  // El mes por defecto solo afecta a los archivos cuyo nombre no trae mes
+  const def = $('cm-mes')?.value; if (!def || _cmEnCurso) return;
+  _cmFilas.forEach(f => {
+    if (!f.mesDeNombre && !f.mesManual && f.estado !== 'ok') { f.periodo = def; if (!f.fechaManual) f.fecha = _cmFechaDefecto(def); }
+  });
+  await _cmAsegurarEnvios(); _cmRecalcular(); _cmPintar();
+}
+
+async function agregarArchivosCargaMasiva(fileList) {
+  if (!esAdmin() || _cmEnCurso) return;
+  const def = $('cm-mes')?.value || _cmUltimoPeriodoReportable();
+  const rechazados = [];
+  for (const f of Array.from(fileList || [])) {
+    if (!/\.pdf$/i.test(f.name)) { rechazados.push(`${f.name} (no es PDF)`); continue; }
+    if (!f.size) { rechazados.push(`${f.name} (vacío)`); continue; }
+    if (f.size > CM_MAX_BYTES) { rechazados.push(`${f.name} (supera 30 MB)`); continue; }
+    try { if (!(await f.slice(0, 5).text()).startsWith('%PDF')) { rechazados.push(`${f.name} (PDF dañado)`); continue; } } catch (e) {}
+    if (_cmFilas.some(x => x.file.name === f.name && x.file.size === f.size)) continue;   // ya agregado
+    const it = _cmInterpretarNombre(f.name);
+    const periodo = it.periodo || def;
+    _cmFilas.push({ id: ++_cmSecuencia, file: f, area: it.area, periodo, mesDeNombre: !!it.periodo, mesManual: false,
+      fecha: _cmFechaDefecto(periodo), fechaManual: false, aviso: it.aviso,
+      accion: 'subir', manual: false, estado: '', prog: 0, msg: '' });
+  }
+  if (rechazados.length) toast('⚠️ No se agregaron: ' + rechazados.slice(0, 4).join('; ') + (rechazados.length > 4 ? ` y ${rechazados.length - 4} más` : ''), 'err');
+  const inp = $('cm-archivos'); if (inp) inp.value = '';
+  await _cmAsegurarEnvios(); _cmRecalcular(); _cmPintar();
+}
+
+function _cmRecalcular() {
+  const vistas = new Set();
+  const maxPeriodo = _cmUltimoPeriodoReportable();
+  _cmFilas.forEach(f => {
+    if (f.estado === 'ok' || f.estado === 'subiendo') return;
+    const v = _cmVentanaFechas(f.periodo || '0000-00');
+    let est = 'listo';
+    if (!f.area) est = 'sinarea';
+    else if (!/^\d{4}-\d{2}$/.test(f.periodo || '') || f.periodo > maxPeriodo) est = 'mesinvalido';
+    else if (!f.fecha || f.fecha < v.min || f.fecha > v.max) est = 'fechainvalida';
+    else if (f.aviso) est = 'revisar';
+    else if (vistas.has(`${f.area.toLowerCase()}|${f.periodo}`)) est = 'dup';
+    else if ((_cmEnviosPorMes.get(f.periodo) || new Map()).has(f.area.toLowerCase())) est = 'ya';
+    if (f.estado !== 'error') f.estado = est;
+    const bloqueante = ['sinarea', 'mesinvalido', 'fechainvalida'].includes(est);
+    if (bloqueante) f.accion = 'omitir';
+    else if (!f.manual) f.accion = (est === 'listo' || f.estado === 'error') ? 'subir' : 'omitir';
+    if (f.accion === 'subir' && f.area) vistas.add(`${f.area.toLowerCase()}|${f.periodo}`);
+  });
+}
+
+function cambiarAreaCargaMasiva(id, valor) {
+  const f = _cmFilas.find(x => x.id === id); if (!f || _cmEnCurso) return;
+  const v = _cmNorm(valor);
+  const a = _cmAreas.find(x => _cmNorm(x) === v);
+  f.area = a || ''; f.manual = false; if (f.estado === 'error') f.estado = '';
+  if (!a && valor) toast('⚠️ Esa área no existe en el catálogo', 'err');
+  _cmRecalcular(); _cmPintar();
+}
+async function cambiarMesFilaCargaMasiva(id, valor) {
+  const f = _cmFilas.find(x => x.id === id); if (!f || _cmEnCurso || !/^\d{4}-\d{2}$/.test(valor)) return;
+  f.periodo = valor; f.mesManual = true; f.aviso = ''; f.manual = false;
+  if (!f.fechaManual || f.fecha < _cmVentanaFechas(valor).min || f.fecha > _cmVentanaFechas(valor).max) { f.fecha = _cmFechaDefecto(valor); f.fechaManual = false; }
+  if (f.estado === 'error') f.estado = '';
+  await _cmAsegurarEnvios(); _cmRecalcular(); _cmPintar();
+}
+function cambiarFechaFilaCargaMasiva(id, valor) {
+  const f = _cmFilas.find(x => x.id === id); if (!f || _cmEnCurso) return;
+  f.fecha = valor; f.fechaManual = true; _cmRecalcular(); _cmPintar();
+}
+function cambiarAccionCargaMasiva(id, valor) {
+  const f = _cmFilas.find(x => x.id === id); if (!f || _cmEnCurso) return;
+  f.accion = valor; f.manual = true; _cmRecalcular(); _cmPintar();
+}
+function quitarArchivoCargaMasiva(id) {
+  if (_cmEnCurso) return;
+  _cmFilas = _cmFilas.filter(x => x.id !== id); _cmRecalcular(); _cmPintar();
+}
+function limpiarCargaMasiva() {
+  if (_cmEnCurso) return;
+  _cmFilas = []; _cmPintar();
+}
+
+const _CM_ETIQ = {
+  listo:   '<span style="color:#16a34a;font-weight:600;">✅ Listo</span>',
+  ya:      '<span style="color:#d97706;font-weight:600;">🔁 El área ya tiene envío ese mes</span>',
+  dup:     '<span style="color:#d97706;font-weight:600;">🔁 Repetido en esta carga</span>',
+  revisar: '<span style="color:#d97706;font-weight:600;">⚠️ Revise el nombre</span>',
+  sinarea: '<span style="color:#dc2626;font-weight:600;">⚠️ Elija el área</span>',
+  mesinvalido:   '<span style="color:#dc2626;font-weight:600;">⚠️ Mes no válido (aún no es reportable)</span>',
+  fechainvalida: '<span style="color:#dc2626;font-weight:600;">⚠️ Fecha fuera del mes siguiente</span>',
+  subiendo:'<span style="color:#2563eb;font-weight:600;">⏳ Subiendo…</span>',
+  ok:      '<span style="color:#16a34a;font-weight:700;">✅ Subido</span>',
+  error:   '<span style="color:#dc2626;font-weight:700;">❌ Error</span>'
+};
+
+function _cmPintar() {
+  const cont = $('cm-tabla'), res = $('cm-resumen'), btn = $('btn-cm-subir');
+  if (!cont) return;
+  const n = _cmFilas.length;
+  const aSubir = _cmFilas.filter(f => f.accion === 'subir' && f.area && f.estado !== 'ok').length;
+  if (res) {
+    const ok = _cmFilas.filter(f => f.estado === 'ok').length, err = _cmFilas.filter(f => f.estado === 'error').length;
+    res.innerHTML = n ? `<strong>${n}</strong> archivo(s) · para subir: <strong>${aSubir}</strong> · subidos: <strong style="color:#16a34a">${ok}</strong>${err ? ` · con error: <strong style="color:#dc2626">${err}</strong>` : ''}` : 'Agregue los PDF firmados para comenzar.';
+  }
+  if (btn) { btn.disabled = _cmEnCurso || !aSubir; btn.textContent = _cmFilas.some(f => f.estado === 'error') ? `⬆ Reintentar / subir ${aSubir}` : `⬆ Subir ${aSubir || ''} informe(s)`; }
+  const maxP = _cmUltimoPeriodoReportable();
+  cont.innerHTML = n ? _cmFilas.map((f, i) => {
+    const bloqueada = _cmEnCurso || f.estado === 'ok' || f.estado === 'subiendo';
+    const v = _cmVentanaFechas(/^\d{4}-\d{2}$/.test(f.periodo || '') ? f.periodo : maxP);
+    return `<tr>
+      <td class="td-n">${i + 1}</td>
+      <td style="max-width:230px;word-break:break-all;">${mantEsc(f.file.name)}<div class="td-email">${formatSize(f.file.size)}</div></td>
+      <td><input type="text" list="cm-areas-datalist" class="filtro-input" style="min-width:190px;" value="${mantEsc(f.area)}" ${bloqueada ? 'disabled' : ''} placeholder="Escriba o elija el área…" onchange="cambiarAreaCargaMasiva(${f.id}, this.value)"></td>
+      <td><input type="month" class="filtro-input" value="${mantEsc(f.periodo || '')}" max="${maxP}" ${bloqueada ? 'disabled' : ''} onchange="cambiarMesFilaCargaMasiva(${f.id}, this.value)"></td>
+      <td><input type="date" class="filtro-input" value="${mantEsc(f.fecha || '')}" min="${v.min}" max="${v.max}" ${bloqueada ? 'disabled' : ''} onchange="cambiarFechaFilaCargaMasiva(${f.id}, this.value)"></td>
+      <td>${_CM_ETIQ[f.estado] || ''}${f.estado === 'subiendo' ? ` ${f.prog}%` : ''}${f.aviso && f.estado !== 'ok' ? `<div class="td-email" style="color:#d97706">${mantEsc(f.aviso)}</div>` : ''}${f.msg ? `<div class="td-email" style="color:${f.estado === 'error' ? '#dc2626' : 'inherit'}">${mantEsc(f.msg)}</div>` : ''}</td>
+      <td><select class="filtro-select" ${bloqueada || !f.area || ['mesinvalido', 'fechainvalida'].includes(f.estado) ? 'disabled' : ''} onchange="cambiarAccionCargaMasiva(${f.id}, this.value)">
+        <option value="subir"${f.accion === 'subir' ? ' selected' : ''}>Subir</option>
+        <option value="omitir"${f.accion === 'omitir' ? ' selected' : ''}>Omitir</option></select></td>
+      <td>${bloqueada ? '' : `<button type="button" class="btn-acc" onclick="quitarArchivoCargaMasiva(${f.id})" title="Quitar de la lista">✕</button>`}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="8" class="td-vacio">Sin archivos</td></tr>';
+}
+
+async function subirCargaMasiva() {
+  if (!esAdmin() || _cmEnCurso) return;
+  _cmRecalcular();
+  const cola = _cmFilas.filter(f => f.accion === 'subir' && f.area && f.estado !== 'ok');
+  if (!cola.length) { toast('No hay archivos para subir', 'err'); return; }
+  const periodosCola = [...new Set(cola.map(f => f.periodo))].sort();
+  const lineas = periodosCola.map(p => `• ${_cmNombreMes(p)}: ${cola.filter(f => f.periodo === p).length}`).join('\n');
+  const ok = await confirmarAccion(`Se subirán ${cola.length} informe(s) firmado(s) como envíos de sus meses reportados:\n${lineas}\n\nNo se envían correos a las áreas.`, 'Carga masiva de informes');
+  if (!ok) return;
+
+  _cmEnCurso = true; _cmPintar();
+  const nuevos = [];
+  let subidos = 0, fallidos = 0;
+  for (const f of cola) {
+    f.estado = 'subiendo'; f.prog = 0; f.msg = ''; _cmPintar();
+    try {
+      const [a, m] = f.periodo.split('-').map(Number);
+      const ts = `${f.fecha}T17:00:00.000Z`;                      // 12:00 hora de Guayaquil
+      const fechaTexto = new Date(ts).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: 'long', year: 'numeric' });
+      const horaTexto  = new Date(ts).toLocaleTimeString('es-EC', { timeZone: 'America/Guayaquil', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const mesTexto = `${MESES_ES[m - 1]} ${a}`;
+      const base = `${String(m).padStart(2, '0')}_${MESES_ES[m - 1]}_${normalizarParaArchivo(f.area)}_${a}`;
+      const nombreInforme = `${base}_INFORME.pdf`;
+      let ultimo = -1;
+      const r = await subirADriveViaScript(f.file, nombreInforme, { tipo: 'archivo', area: f.area, mesTexto,
+        onProgress: p => { const q = Math.round(p / 10) * 10; if (q !== ultimo) { ultimo = q; f.prog = Math.round(p); _cmPintar(); } } });
+      const mId = String(r.link || '').match(/\/d\/([a-zA-Z0-9-_]+)\//);
+      const registro = 'RCA-' + Date.now().toString(36).toUpperCase() + '-' + f.id;
+      const doc = {
+        uid: usuario.uid, nombre: `Carga masiva · ${usuario.nombre || 'Administrador'}`, email: usuario.email, foto: usuario.foto || '',
+        area: f.area, nombreArchivo: nombreInforme, nombreOriginal: f.file.name, nombreInforme,
+        nombreActa: null, tamanoBytes: f.file.size, tamanoTexto: formatSize(f.file.size),
+        metodo: 'google_drive', storageURL: r.link, informeURL: r.link, actaURL: null, comprobanteURL: null,
+        driveFileId: mId ? mId[1] : null, detalle: 'Informe firmado cargado por el administrador',
+        registro, cargaMasiva: true, periodoReportado: f.periodo, fechaTexto, horaTexto, timestamp: ts
+      };
+      const ref = await window._fb.addDoc(window._fb.collection(db, 'entregas'), doc);
+      nuevos.push({ id: ref.id, ...doc });
+      f.estado = 'ok'; f.msg = ''; subidos++;
+    } catch (e) {
+      console.error('Carga masiva:', e);
+      f.estado = 'error'; f.msg = (e && e.message) || 'Error desconocido'; fallidos++;
+    }
+    _cmPintar();
+  }
+  // Refresco de los datos en pantalla sin releer toda la colección
+  if (nuevos.length) {
+    periodosCola.forEach(p => { _entregasPorPeriodoCache.delete(p); _cmEnviosPorMes.delete(p); });
+    if (docsAdmin.length) docsAdmin = [...nuevos, ...docsAdmin].sort((x, y) => (y.timestamp || '').localeCompare(x.timestamp || ''));
+    _adminTs = 0;   // la próxima vez que se abra la lista se vuelve a leer completa
+    try { await _cmAsegurarEnvios(); } catch (e) {}
+  }
+  try {
+    await registrarEnAuditoria('carga_masiva_informes', null, usuario.email, null, periodosCola.length === 1 ? periodosCola[0] : null,
+      { subidos, fallidos, omitidos: _cmFilas.filter(x => x.accion === 'omitir').length, meses: periodosCola },
+      `Carga masiva de informes firmados (${periodosCola.map(_cmNombreMes).join(', ')}): ${subidos} subidos, ${fallidos} con error`);
+  } catch (e) {}
+  _cmEnCurso = false;
+  _cmRecalcular(); _cmPintar();
+  toast(fallidos ? `⚠️ ${subidos} subidos y ${fallidos} con error. Puede reintentar los fallidos.` : `✅ ${subidos} informe(s) subido(s) correctamente`, fallidos ? 'err' : 'ok');
+}
+
+window.iniciarPanelCargaMasiva = iniciarPanelCargaMasiva;
+window.cambiarMesCargaMasiva = cambiarMesCargaMasiva;
+window.agregarArchivosCargaMasiva = agregarArchivosCargaMasiva;
+window.cambiarAreaCargaMasiva = cambiarAreaCargaMasiva;
+window.cambiarMesFilaCargaMasiva = cambiarMesFilaCargaMasiva;
+window.cambiarFechaFilaCargaMasiva = cambiarFechaFilaCargaMasiva;
+window.cambiarAccionCargaMasiva = cambiarAccionCargaMasiva;
+window.quitarArchivoCargaMasiva = quitarArchivoCargaMasiva;
+window.limpiarCargaMasiva = limpiarCargaMasiva;
+window.subirCargaMasiva = subirCargaMasiva;
 
 function renderizarControlesPaginacion(contenedorId, totalItems, paginaActual, funcCambiarPagina) {
   const totalPaginas = Math.max(1, Math.ceil(totalItems / POR_PAGINA_ENVIOS));
@@ -11022,6 +11344,8 @@ const ACCIONES_AUDITORIA = [
     { v: 'cerrar_mes',                    l: 'Cerrar mes' },
     { v: 'preparar_mes',                  l: 'Preparar mes en todas las áreas' },
     { v: 'crear_mes_anterior',            l: 'Crear mes anterior (retroactivo)' },
+    { v: 'carga_masiva_informes',         l: 'Carga masiva de informes firmados' },
+    { v: 'limpiar_desbloqueos_obsoletos', l: 'Limpiar solicitudes de desbloqueo obsoletas' },
     { v: 'exencion_atraso',               l: 'Excepción del Informe de Atraso' },
   ]},
   { grupo: 'Desbloqueos', items: [
@@ -12023,67 +12347,137 @@ async function desbloquearDiaDirecto() {
   }
 }
 
+let _desbloqHistorialAbierto = false;
+
+const _diasDeSolicitud = d => Array.isArray(d.dias) ? d.dias : (d.dia ? [d.dia] : []);
+
+// Pendiente del mes en curso cuyos días ya quedaron abiertos por el modo vigente: ya no hace falta
+function _solicitudObsoleta(d) {
+  const f = obtenerFechaParts();
+  if (d.mes !== f.periodo) return false;
+  const dias = _diasDeSolicitud(d);
+  return dias.length > 0 && dias.every(x => x <= f.dia && diaEsEditable(x));
+}
+
+function _tarjetaDesbloqueo(id, data, { mesAnterior = false } = {}) {
+  const div = document.createElement('div');
+  div.style.cssText = 'padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg);margin-bottom:8px;';
+  const badge = data.estado === 'pendiente' ? '🔄' : data.estado === 'aprobada' ? '✅' : '❌';
+  const etiquetaTipo = data.tipo === 'desbloqueo_dia' ? 'Día ' + data.dia
+    : data.tipo === 'desbloqueo_multiples_dias' ? 'Días ' + (data.dias || []).join(', ')
+    : 'Mes ' + data.mes;
+  div.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <div style="font-weight:600;">${badge} ${mantEsc(data.correoUsuario)}${mesAnterior ? ' <span style="font-size:10px;font-weight:700;color:#b45309;background:#fef3c7;border-radius:6px;padding:1px 7px;margin-left:6px;">MES ANTERIOR</span>' : ''}</div>
+        <div style="font-size:11px;color:var(--txt2);">${mantEsc(data.area)} — ${etiquetaTipo}${data.mes ? ' · ' + mantEsc(data.mes) : ''}</div>
+        ${data.razon ? `<div style="font-size:11px;color:var(--txt3);margin-top:2px;">"${mantEsc(data.razon)}"</div>` : ''}
+        ${data.estado !== 'pendiente' && data.respuestaAdmin ? `<div style="font-size:11px;color:var(--txt3);margin-top:2px;">Respuesta: ${mantEsc(data.respuestaAdmin)}</div>` : ''}
+      </div>
+      ${data.estado === 'pendiente' && tienePermisoAccion('desbloqueos_aprobar') ? `
+        <div style="display:flex;gap:6px;">
+          <button class="btn-acc btn-acc-green" onclick="aprobarDesbloqueo('${id}')">Aprobar</button>
+          <button class="btn-acc btn-acc-red" onclick="rechazarDesbloqueo('${id}')">Rechazar</button>
+        </div>` : ''}
+    </div>`;
+  return div;
+}
+
 async function cargarDesbloqueos() {
   try {
-    const solicitudes = await window._fb.getDocs(window._fb.collection(db, 'solicitudes'));
-    const lista = $('desbloqueos-lista');
-    const vacio = $('desbloqueos-vacio');
-    
-    lista.innerHTML = '';
-    
-    let pendientes = 0, aprobadas = 0, rechazadas = 0;
-    
-    if (solicitudes.empty) {
-      show('desbloqueos-vacio');
-      $('stat-pendientes').textContent = '0';
-      $('stat-aprobadas').textContent = '0';
-      $('stat-rechazadas').textContent = '0';
-      return;
-    }
-    
-    hide('desbloqueos-vacio');
-    
-    solicitudes.forEach(doc => {
-      const data = doc.data();
-      if (data.estado === 'pendiente') pendientes++;
-      else if (data.estado === 'aprobada') aprobadas++;
-      else if (data.estado === 'rechazada') rechazadas++;
-      
-      const div = document.createElement('div');
-      div.style.cssText = 'padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg);margin-bottom:8px;';
-      
-      const badge = data.estado === 'pendiente' ? '🔄' : data.estado === 'aprobada' ? '✅' : '❌';
-      
-      const etiquetaTipo = data.tipo === 'desbloqueo_dia' ? 'Día ' + data.dia
-        : data.tipo === 'desbloqueo_multiples_dias' ? 'Días ' + (data.dias || []).join(', ')
-        : 'Mes ' + data.mes;
+    await obtenerConfigCierre();
+    const col = window._fb.collection(db, 'solicitudes');
+    // Solo las pendientes; el historial se lee únicamente si se abre
+    const snapP = await window._fb.getDocs(window._fb.query(col, window._fb.where('estado', '==', 'pendiente')));
+    const snapH = _desbloqHistorialAbierto
+      ? await window._fb.getDocs(window._fb.query(col, window._fb.where('estado', 'in', ['aprobada', 'rechazada'])))
+      : null;
 
-      div.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <div>
-            <div style="font-weight:600;">${badge} ${data.correoUsuario}</div>
-            <div style="font-size:11px;color:var(--txt2);">${data.area} — ${etiquetaTipo}${data.mes ? ' · ' + data.mes : ''}</div>
-            ${data.razon ? `<div style="font-size:11px;color:var(--txt3);margin-top:2px;">"${data.razon}"</div>` : ''}
-          </div>
-          ${data.estado === 'pendiente' && tienePermisoAccion('desbloqueos_aprobar') ? `
-            <div style="display:flex;gap:6px;">
-              <button class="btn-acc btn-acc-green" onclick="aprobarDesbloqueo('${doc.id}')">Aprobar</button>
-              <button class="btn-acc btn-acc-red" onclick="rechazarDesbloqueo('${doc.id}')">Rechazar</button>
-            </div>
-          ` : ''}
-        </div>
-      `;
-      lista.appendChild(div);
-    });
-    
-    $('stat-pendientes').textContent = pendientes;
-    $('stat-aprobadas').textContent = aprobadas;
-    $('stat-rechazadas').textContent = rechazadas;
-    
+    const lista = $('desbloqueos-lista');
+    lista.innerHTML = '';
+    const ms = d => (d.fechaSolicitud && d.fechaSolicitud.toMillis) ? d.fechaSolicitud.toMillis() : 0;
+    const pend = snapP.docs.map(d => ({ id: d.id, data: d.data() })).sort((a, b) => ms(b.data) - ms(a.data));
+    const periodoActual = obtenerFechaParts().periodo;
+    const obsoletas = pend.filter(x => _solicitudObsoleta(x.data));
+    const accionables = pend.filter(x => !_solicitudObsoleta(x.data));
+
+    accionables.forEach(x => lista.appendChild(_tarjetaDesbloqueo(x.id, x.data, { mesAnterior: !!x.data.mes && x.data.mes < periodoActual })));
+
+    if (!accionables.length) {
+      const v = document.createElement('div');
+      v.style.cssText = 'text-align:center;color:var(--txt3);padding:16px;';
+      v.textContent = 'No hay solicitudes pendientes por resolver';
+      lista.appendChild(v);
+    }
+    hide('desbloqueos-vacio');
+
+    if (obsoletas.length && tienePermisoAccion('desbloqueos_aprobar')) {
+      const av = document.createElement('div');
+      av.style.cssText = 'padding:10px 12px;border:1px dashed var(--border);border-radius:8px;font-size:12px;color:var(--txt2);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;';
+      av.innerHTML = `<span>🗂️ ${obsoletas.length} solicitud(es) pendiente(s) ya no son necesarias porque esos días están abiertos por el modo vigente.</span>
+        <button class="btn-acc" onclick="limpiarDesbloqueosObsoletos()">Limpiar obsoletas</button>`;
+      lista.appendChild(av);
+    }
+
+    // Historial (a demanda)
+    const pie = document.createElement('div');
+    pie.style.cssText = 'margin-top:6px;';
+    if (!_desbloqHistorialAbierto) {
+      pie.innerHTML = '<button class="btn-acc" onclick="alternarHistorialDesbloqueos(true)">📜 Ver historial (aprobadas y rechazadas)</button>';
+      lista.appendChild(pie);
+    } else {
+      pie.innerHTML = '<button class="btn-acc" onclick="alternarHistorialDesbloqueos(false)">Ocultar historial</button>';
+      lista.appendChild(pie);
+      const hist = snapH.docs.map(d => ({ id: d.id, data: d.data() })).sort((a, b) => ms(b.data) - ms(a.data));
+      if (!hist.length) {
+        const v = document.createElement('div'); v.style.cssText = 'color:var(--txt3);padding:8px;'; v.textContent = 'Sin historial'; lista.appendChild(v);
+      }
+      hist.forEach(x => lista.appendChild(_tarjetaDesbloqueo(x.id, x.data)));
+    }
+
+    $('stat-pendientes').textContent = accionables.length;
+    $('stat-aprobadas').textContent  = snapH ? snapH.docs.filter(d => d.data().estado === 'aprobada').length : '—';
+    $('stat-rechazadas').textContent = snapH ? snapH.docs.filter(d => d.data().estado === 'rechazada').length : '—';
   } catch(e) {
     console.error('Error:', e);
   }
 }
+
+function alternarHistorialDesbloqueos(abrir) {
+  _desbloqHistorialAbierto = !!abrir;
+  cargarDesbloqueos();
+}
+
+// Cierra como «rechazadas» las pendientes del mes en curso que el modo vigente dejó sin objeto
+async function limpiarDesbloqueosObsoletos() {
+  if (!tienePermisoAccion('desbloqueos_aprobar')) { toast('❌ No tiene permiso para resolver solicitudes', 'err'); return; }
+  try {
+    await obtenerConfigCierre(true);
+    const snap = await window._fb.getDocs(window._fb.query(window._fb.collection(db, 'solicitudes'), window._fb.where('estado', '==', 'pendiente')));
+    const obsoletas = snap.docs.filter(d => _solicitudObsoleta(d.data()));
+    if (!obsoletas.length) { toast('No hay solicitudes obsoletas', 'ok'); cargarDesbloqueos(); return; }
+    const modo = obtenerModoLlenado();
+    const ok = await confirmarAccion(`Se cerrarán ${obsoletas.length} solicitud(es) del mes en curso cuyos días ya están abiertos. Quedarán como «rechazadas» con el aviso «Ya no es necesaria: el mes está habilitado».`, 'Limpiar solicitudes obsoletas');
+    if (!ok) return;
+    for (const d of obsoletas) {
+      await window._fb.updateDoc(d.ref || window._fb.doc(db, 'solicitudes', d.id), {
+        estado: 'rechazada',
+        fechaRespuesta: new Date(),
+        respuestaAdmin: `Ya no es necesaria: el mes está habilitado (modo ${String(modo).toLowerCase()}). Puede registrar esos días directamente.`,
+        cerradaAutomaticamente: true
+      });
+    }
+    await registrarEnAuditoria('limpiar_desbloqueos_obsoletos', null, usuario.email, null, obtenerFechaParts().periodo,
+      { cantidad: obsoletas.length }, `${obsoletas.length} solicitud(es) de desbloqueo obsoleta(s) cerradas por ${usuario.email}`);
+    toast(`✅ ${obsoletas.length} solicitud(es) obsoleta(s) cerrada(s)`, 'ok');
+    cargarDesbloqueos();
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error: ' + e.message, 'err');
+  }
+}
+window.alternarHistorialDesbloqueos = alternarHistorialDesbloqueos;
+window.limpiarDesbloqueosObsoletos = limpiarDesbloqueosObsoletos;
 
 /* ═════════════════════════════════════════
    PRÓRROGA DE CIERRE (solo administrador)
