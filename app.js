@@ -677,7 +677,6 @@ async function sincronizarRelojServidor() {
     } finally {
       _reloj.sincronizando = null;
       pintarEstadoRelojAdmin();
-      try { pintarAvisoRelojNovedades(); } catch (_) {}
     }
   })();
   return _reloj.sincronizando;
@@ -686,11 +685,10 @@ async function sincronizarRelojServidor() {
 function iniciarSincronizacionReloj() {
   if (_reloj.iniciado) return;
   _reloj.iniciado = true;
-  setInterval(() => { if (usuario) sincronizarRelojServidor(); }, 30 * 60 * 1000);
+  setInterval(() => { if (usuario) sincronizarRelojServidor(); }, 10 * 60 * 1000);
   setInterval(() => { if (usuario && relojDesfasado()) sincronizarRelojServidor(); }, 5000);
   document.addEventListener('visibilitychange', () => {
-    // Al volver a la pestaña solo se resincroniza si pasaron más de 10 min (ahorra escrituras)
-    if (!document.hidden && usuario && (_reloj.servidorMs == null || performance.now() - _reloj.perf > 10 * 60 * 1000)) sincronizarRelojServidor();
+    if (!document.hidden && usuario) sincronizarRelojServidor();
   });
 }
 
@@ -1281,17 +1279,8 @@ function resetBtn() {
 /* ══════════════════════════════════
    MÓDULO NOVEDADES — Utilidades
 ══════════════════════════════════ */
-// Fecha/hora de Ecuador (Guayaquil, UTC-5, sin horario de verano) tomada de la hora
-// del servidor sincronizada (o, si no hay, del instante UTC del equipo). Devuelve un
-// Date cuyos getters locales (getDate, getMonth...) ya dan la hora de Ecuador, sin
-// importar la zona horaria ni la fecha mal configurada del equipo del usuario.
-function ahoraEcuador() {
-  const e = new Date(ahoraServidor() - 5 * 3600000);
-  return new Date(e.getUTCFullYear(), e.getUTCMonth(), e.getUTCDate(), e.getUTCHours(), e.getUTCMinutes(), e.getUTCSeconds());
-}
-
 function obtenerFechaParts() {
-  const hoy = ahoraEcuador();
+  const hoy = new Date();
   return {
     dia: hoy.getDate(),
     mes: String(hoy.getMonth() + 1).padStart(2, '0'),
@@ -1336,12 +1325,9 @@ const MODOS_LLENADO = {
   mensual: 'Mensual — todo el mes en curso'
 };
 let configCierreCache = null;
-let _configCierreTs = 0;            // cuándo se leyó por última vez con éxito
-let _configCierreAvisoFallo = false;
-const CONFIG_CIERRE_VIGENCIA_MS = 3 * 60 * 1000;   // se vuelve a leer cada 3 min como máximo
 
 async function obtenerConfigCierre(forzarRecarga = false) {
-  if (configCierreCache && !forzarRecarga && Date.now() - _configCierreTs < CONFIG_CIERRE_VIGENCIA_MS) return configCierreCache;
+  if (configCierreCache && !forzarRecarga) return configCierreCache;
   try {
     const ref = window._fb.doc(db, 'sistema', 'config_cierre');
     const snap = await window._fb.getDoc(ref);
@@ -1357,20 +1343,9 @@ async function obtenerConfigCierre(forzarRecarga = false) {
     if (configCierreCache.diaBloqueo < configCierreCache.diaHabilitacion) {
       configCierreCache.diaBloqueo = configCierreCache.diaHabilitacion;
     }
-    _configCierreTs = Date.now();
-    _configCierreAvisoFallo = false;
   } catch(e) {
-    console.warn('No se pudo leer la configuración de cierre:', e);
-    // Si ya había una lectura buena se conserva (no se vuelve a «Diario» por un fallo).
-    // Solo si nunca se pudo leer se usan los valores por defecto, y se reintenta en 30 s.
-    if (!configCierreCache) {
-      configCierreCache = { ...CONFIG_CIERRE_DEFAULT, actualizadoPor: null, fechaActualizacion: null };
-    }
-    _configCierreTs = Date.now() - (CONFIG_CIERRE_VIGENCIA_MS - 30000);
-    if (!_configCierreAvisoFallo) {
-      _configCierreAvisoFallo = true;
-      try { toast('⚠️ No se pudo leer la configuración de días abiertos. Se reintentará; si persiste, recargue con Ctrl + F5.', 'err'); } catch (_) {}
-    }
+    console.warn('No se pudo cargar la configuración de cierre, se usan los valores por defecto:', e);
+    configCierreCache = { ...CONFIG_CIERRE_DEFAULT, actualizadoPor: null, fechaActualizacion: null };
   }
   return configCierreCache;
 }
@@ -1404,7 +1379,7 @@ function obtenerModoLlenado() {
 // Día del mes en que arranca la semana en curso (lunes). Si la semana viene
 // del mes anterior, se corta en el día 1: ese tramo pertenece a otro período
 // y se cierra con el informe de ese mes.
-function diaInicioSemana(referencia = ahoraEcuador()) {
+function diaInicioSemana(referencia = new Date()) {
   const d = new Date(referencia.getFullYear(), referencia.getMonth(), referencia.getDate());
   const diaSemana = d.getDay();                       // 0 = domingo … 6 = sábado
   const desdeLunes = diaSemana === 0 ? 6 : diaSemana - 1;
@@ -1413,7 +1388,7 @@ function diaInicioSemana(referencia = ahoraEcuador()) {
   return lunes.getMonth() === d.getMonth() ? lunes.getDate() : 1;
 }
 
-function diaEsEditable(dia, referencia = ahoraEcuador()) {
+function diaEsEditable(dia, referencia = new Date()) {
   const diaHoy = referencia.getDate();
   if (dia > diaHoy) return false;                     // nunca se abre un día futuro
   const modo = obtenerModoLlenado();
@@ -1421,10 +1396,6 @@ function diaEsEditable(dia, referencia = ahoraEcuador()) {
   if (modo === 'semanal') return dia >= diaInicioSemana(referencia);
   return dia === diaHoy;
 }
-
-// Día que todavía no llega (nunca se habilita; no tiene sentido pedir desbloqueo)
-function diaEsFuturo(dia) { return dia > ahoraEcuador().getDate(); }
-const _txtDiaFuturo = () => `Este día aún no llega — solo puede registrar hasta hoy (día ${ahoraEcuador().getDate()})`;
 
 // El día está abierto por la ventana configurada o por un desbloqueo puntual del admin
 function diaAbiertoParaEscritura(dia) {
@@ -1435,56 +1406,9 @@ function diaAbiertoParaEscritura(dia) {
 // Texto para avisar al usuario qué días tiene abiertos
 function descripcionVentanaLlenado() {
   const modo = obtenerModoLlenado();
-  const hoy = ahoraEcuador().getDate();
-  if (modo === 'mensual') return `Modo mensual: días 1 a ${hoy} abiertos (los días futuros no se habilitan).`;
-  if (modo === 'semanal') return `Modo semanal: días ${diaInicioSemana()} a ${hoy} abiertos.`;
-  return `Modo diario: solo está abierto el día de hoy (${hoy}).`;
-}
-
-/* Repinta el aviso de ventana y la tabla cuando cambió la configuración o el día,
-   y avisa si la fecha del equipo del usuario está desfasada respecto a Ecuador. */
-let _ventanaPintada = '';
-function pintarAvisoRelojNovedades() {
-  const el = $('aviso-reloj-equipo'); if (!el) return;
-  const desfase = (_reloj.fuente === 'servidor') ? Math.abs(_reloj.difMs) : 0;
-  if (desfase > 5 * 60 * 1000) {
-    const min = Math.round(desfase / 60000);
-    $('aviso-reloj-equipo-txt').textContent = min >= 1440
-      ? `La fecha de su equipo está desfasada ${Math.round(min / 1440)} día(s). El sistema usa la hora oficial de Ecuador, pero corrija la fecha de su equipo.`
-      : `La hora de su equipo difiere ${min} min de la hora oficial. El sistema usa la hora de Ecuador.`;
-    el.style.display = 'flex';
-  } else {
-    el.style.display = 'none';
-  }
-}
-
-async function refrescarVentanaLlenado(forzar = false) {
-  if (!usuario || !novedadesActuales) return;
-  try {
-    await obtenerConfigCierre(forzar);
-    const huella = `${obtenerModoLlenado()}|${ahoraEcuador().getDate()}`;
-    const txt = $('info-ventana-llenado-txt');
-    if (txt) txt.textContent = descripcionVentanaLlenado();
-    const dia = $('info-dia-actual');
-    if (dia) dia.textContent = `Hoy es día ${ahoraEcuador().getDate()}`;
-    pintarAvisoRelojNovedades();
-    const tablaVisible = $('tabla-novedades-container') && $('tabla-novedades-container').style.display !== 'none';
-    if (huella !== _ventanaPintada) {
-      const habiaPrevio = _ventanaPintada !== '';
-      _ventanaPintada = huella;
-      if (habiaPrevio && tablaVisible && mesActual === obtenerFechaParts().periodo) {
-        renderizarTablaNovedades(ahoraEcuador().getDate());
-      }
-    }
-  } catch (e) { console.warn('No se pudo refrescar la ventana de llenado:', e); }
-}
-
-let _refrescoVentanaIniciado = false;
-function iniciarRefrescoVentanaLlenado() {
-  if (_refrescoVentanaIniciado) return;
-  _refrescoVentanaIniciado = true;
-  setInterval(() => { if (usuario && !document.hidden) refrescarVentanaLlenado(); }, 4 * 60 * 1000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && usuario) refrescarVentanaLlenado(); });
+  if (modo === 'mensual') return 'Este mes está abierto para registrar cualquier día ya transcurrido.';
+  if (modo === 'semanal') return `Esta semana está abierta desde el día ${diaInicioSemana()} hasta hoy.`;
+  return 'Solo está abierto el día de hoy.';
 }
 
 // Devuelve el período (AAAA-MM) siguiente al indicado
@@ -1824,11 +1748,8 @@ async function cargarNovedadesActuales() {
     const badgeVentana = $('info-ventana-llenado');
     if (badgeVentana) {
       $('info-ventana-llenado-txt').textContent = descripcionVentanaLlenado();
-      badgeVentana.style.display = 'flex';
+      badgeVentana.style.display = obtenerModoLlenado() === 'diario' ? 'none' : 'flex';
     }
-    _ventanaPintada = `${obtenerModoLlenado()}|${ahoraEcuador().getDate()}`;
-    pintarAvisoRelojNovedades();
-    iniciarRefrescoVentanaLlenado();
     // Desde el día de habilitación ya se puede generar el informe del mes anterior
     const reporteHabilitado = diaHoy >= diaHabilitacion;
     // Recién desde el día de bloqueo se corta el registro del mes en curso
@@ -2195,7 +2116,7 @@ function pintarArrastre() {
   if (!arrastreSel) return;
   const { filaTr, diaInicio, diaFin } = arrastreSel;
   const desde = Math.min(diaInicio, diaFin), hasta = Math.max(diaInicio, diaFin);
-  const hoy = ahoraEcuador().getDate();
+  const hoy = new Date().getDate();
   filaTr.querySelectorAll('td[data-dia]').forEach(td => {
     const d = parseInt(td.dataset.dia, 10);
     const dentro = d >= desde && d <= hasta && td.dataset.arrastrable === '1';
@@ -2219,7 +2140,7 @@ function finalizarArrastre() {
   const desde = Math.min(diaInicio, diaFin), hasta = Math.max(diaInicio, diaFin);
 
   // Limpia el sombreado visual, quede o no seleccionado un rango real
-  const hoy = ahoraEcuador().getDate();
+  const hoy = new Date().getDate();
   filaTr.querySelectorAll('td[data-sombreada="1"]').forEach(td => {
     const d = parseInt(td.dataset.dia, 10);
     td.style.backgroundColor = (d === hoy && filaTr.dataset.cierre !== '1') ? 'var(--green-l)' : '';
@@ -2288,15 +2209,9 @@ function renderizarTablaNovedades(diaHoy) {
       th.title = `Clic para marcar "Sin Novedad" (S/N) en todos los agentes — día ${dia}`;
       th.addEventListener('click', () => seleccionarDiaColumna(dia));
     } else {
-      if (diaEsFuturo(dia)) {
-        th.style.cursor = 'default';
-        th.title = _txtDiaFuturo();
-        th.addEventListener('click', () => toast('ℹ️ ' + _txtDiaFuturo(), 'ok'));
-      } else {
-        th.style.cursor = 'not-allowed';
-        th.title = 'Día bloqueado — clic para solicitar desbloqueo al administrador';
-        th.addEventListener('click', () => solicitarDesbloqueo(dia));
-      }
+      th.style.cursor = 'not-allowed';
+      th.title = 'Día bloqueado — clic para solicitar desbloqueo al administrador';
+      th.addEventListener('click', () => solicitarDesbloqueo(dia));
     }
 
     thead.appendChild(th);
@@ -2373,12 +2288,12 @@ function renderizarTablaNovedades(diaHoy) {
         const bloqueado = !diaEsEditable(dia) && !desbloqueadoPorAdmin;
         if (bloqueado) {
           td.style.opacity = '0.5';
-          td.style.cursor = diaEsFuturo(dia) ? 'default' : 'not-allowed';
+          td.style.cursor = 'not-allowed';
           td.style.backgroundColor = 'var(--bg)';
         }
         
         // Resaltar hoy
-        if (dia === ahoraEcuador().getDate()) {
+        if (dia === new Date().getDate()) {
           td.style.backgroundColor = 'var(--green-l)';
           td.style.borderColor = 'var(--green-m)';
           td.style.fontWeight = '600';
@@ -2399,7 +2314,7 @@ function renderizarTablaNovedades(diaHoy) {
           });
           td.addEventListener('mouseout', () => {
             if (arrastreSel) return; // no perder el sombreado mientras se arrastra
-            if (dia === ahoraEcuador().getDate()) {
+            if (dia === new Date().getDate()) {
               td.style.backgroundColor = 'var(--green-l)';
             } else {
               td.style.backgroundColor = '';
@@ -2446,15 +2361,9 @@ function renderizarTablaNovedades(diaHoy) {
             touchInicioPos = null;
           });
         } else {
-          if (diaEsFuturo(dia)) {
-            // Día que aún no llega: no se ofrece desbloqueo
-            td.title = _txtDiaFuturo();
-            td.addEventListener('click', () => toast('ℹ️ ' + _txtDiaFuturo(), 'ok'));
-          } else {
-            // Día pasado bloqueado: permitir al usuario solicitar desbloqueo
-            td.title = 'Día bloqueado — clic para solicitar desbloqueo al administrador';
-            td.addEventListener('click', () => solicitarDesbloqueo(dia));
-          }
+          // Día bloqueado: permitir al usuario solicitar desbloqueo
+          td.title = 'Día bloqueado — clic para solicitar desbloqueo al administrador';
+          td.addEventListener('click', () => solicitarDesbloqueo(dia));
         }
         
         tr.appendChild(td);
@@ -2654,7 +2563,7 @@ function cerrarMenuAccionRapida() {
 function abrirMenuAccionRapida(idx, btnRef) {
   cerrarMenuAccionRapida();
 
-  const dia = ahoraEcuador().getDate();
+  const dia = new Date().getDate();
   const menu = document.createElement('div');
   menu.id = 'menu-accion-rapida';
   menu.style.cssText = `
@@ -2704,9 +2613,7 @@ function abrirMenuAccionRapida(idx, btnRef) {
 
 async function aplicarCodigoRapido(idx, dia, codigo) {
   if (!esAdmin() && !diaAbiertoParaEscritura(dia)) {
-    toast(diaEsFuturo(dia)
-      ? `ℹ️ ${_txtDiaFuturo()}.`
-      : `❌ Ese día está fuera del plazo de registro. ${descripcionVentanaLlenado()} Para días anteriores, solicite desbloqueo.`, diaEsFuturo(dia) ? 'ok' : 'err');
+    toast(`❌ Ese día está fuera del plazo de registro. ${descripcionVentanaLlenado()} Para días anteriores, solicite desbloqueo.`, 'err');
     return;
   }
   const agente = novedadesActuales.agentes[idx];
@@ -2733,7 +2640,7 @@ async function aplicarCodigoRapido(idx, dia, codigo) {
       ultimaModificacion: new Date()
     });
     await registrarEnAuditoria('modificar_novedad', areaActual, usuario.email, dia, mesActual, { codigo }, `Acción rápida: ${agente.apellidosNombres} - Día ${dia} - ${codigo}`);
-    renderizarTablaNovedades(ahoraEcuador().getDate());
+    renderizarTablaNovedades(new Date().getDate());
     verificarDiasPendientes();
     toast(`✅ Marcado como "${codigo}"`, 'ok');
   } catch(e) {
@@ -2828,7 +2735,7 @@ async function combinarDuplicadosArea() {
 let diasPendientesActuales = [];
 
 function verificarDiasPendientes() {
-  const diaHoy = ahoraEcuador().getDate();
+  const diaHoy = new Date().getDate();
   const diasSinCompletar = [];
   
   if (novedadesActuales.diasNoCompletados) {
@@ -3106,7 +3013,7 @@ async function guardarNovedad() {
     );
     
     // Actualizar tabla
-    renderizarTablaNovedades(ahoraEcuador().getDate());
+    renderizarTablaNovedades(new Date().getDate());
     verificarDiasPendientes();
     
     toast(diasAEditar.length > 1 ? `✅ Novedad guardada en ${diasAEditar.length} días` : '✅ Novedad guardada', 'ok');
@@ -3169,7 +3076,7 @@ async function llenarSinNovedadDia(dia) {
       `Auto-relleno S/N: ${novedadesActuales.agentes.length} agentes - Día ${dia}`
     );
 
-    renderizarTablaNovedades(ahoraEcuador().getDate());
+    renderizarTablaNovedades(new Date().getDate());
     toast(`✅ Se llenó "Sin Novedad" para todos los agentes del día ${dia}`, 'ok');
 
   } catch(e) {
@@ -3179,7 +3086,7 @@ async function llenarSinNovedadDia(dia) {
 }
 
 async function llenarSinNovedadHoy() {
-  const hoy = ahoraEcuador().getDate();
+  const hoy = new Date().getDate();
   await llenarSinNovedadDia(hoy);
 }
 
@@ -3459,7 +3366,7 @@ async function llenarMesCompleto() {
     );
     cerrarModalLlenarMes();
     if (esMesActual && mlDoc === novedadesActuales) {
-      renderizarTablaNovedades(ahoraEcuador().getDate());
+      renderizarTablaNovedades(new Date().getDate());
       verificarDiasPendientes();
     } else if (esMesActual) {
       cargarNovedadesActuales();
@@ -3487,9 +3394,7 @@ window.llenarMesCompleto     = llenarMesCompleto;
 async function seleccionarDiaColumna(dia) {
   const bloqueado = !diaAbiertoParaEscritura(dia);
   if (bloqueado && !esAdmin()) {
-    toast(diaEsFuturo(dia)
-      ? `ℹ️ ${_txtDiaFuturo()}.`
-      : `❌ Ese día está fuera del plazo de registro. ${descripcionVentanaLlenado()}`, diaEsFuturo(dia) ? 'ok' : 'err');
+    toast(`❌ Ese día está fuera del plazo de registro. ${descripcionVentanaLlenado()}`, 'err');
     return;
   }
 
@@ -3572,7 +3477,7 @@ function mostrarCierreMes(area, periodo, data, bloqueante = true, cfg = null) {
         : 'Debe generar el informe del mes anterior para continuar registrando el mes en curso. El plazo para corregir novedades del mes anterior ya terminó.';
     } else {
       const diaBloqueo = cfg ? cfg.diaBloqueo : null;
-      const diaHoy = ahoraEcuador().getDate();
+      const diaHoy = new Date().getDate();
       const restantes = diaBloqueo ? (diaBloqueo - diaHoy) : null;
       let plazo = '';
       if (diaBloqueo) {
@@ -5329,7 +5234,7 @@ async function exportarNovedadesExcel(data, area, periodo, elaboradoPor, respons
    EXPORTAR — PDF (formato oficial)
 ═════════════════════════════════════════ */
 
-async function exportarNovedadesPDF(data, area, periodo, elaboradoPor, responsable, esGeneral = false, devolverBlob = false) {
+async function exportarNovedadesPDF(data, area, periodo, elaboradoPor, responsable, esGeneral = false) {
   if (!window.jspdf) {
     await new Promise((res, rej) => {
       const s = document.createElement('script');
@@ -5571,8 +5476,6 @@ async function exportarNovedadesPDF(data, area, periodo, elaboradoPor, responsab
     doc.text(`Página ${p} de ${totalPaginas}`, anchoPagina - 12, altoPagina - 4, { align: 'right' });
   }
 
-  // devolverBlob: se usa para mostrar el informe en una ventana emergente sin descargarlo
-  if (devolverBlob) return doc.output('blob');
   doc.save(`novedades_${esGeneral ? 'REPORTE_GENERAL' : area}_${periodo}.pdf`);
 }
 
@@ -6020,7 +5923,7 @@ function actaEsObligatoriaHoy() {
 
 function infoPlazoPorFecha() {
   const ahora           = new Date();
-  const dia             = ahoraEcuador().getDate();
+  const dia             = ahora.getDate();
   const mesPasado       = obtenerMesReporte();
   const nombreMesPasado = mesPasado.toLocaleDateString('es-EC',
     { month:'long', year:'numeric', timeZone:'America/Guayaquil' });
@@ -6059,7 +5962,7 @@ function actualizarContadorActa() {
   if (!cBox || !cTxt) return;
 
   const actaObligatoria = actaEsObligatoriaHoy();
-  const dia = ahoraEcuador().getDate();
+  const dia = new Date().getDate();
   const limiteEntrega = diaLimiteInformeEntrega();
   const exencion = exencionAtrasoVigente($('area-select')?.value);
 
@@ -6387,12 +6290,12 @@ async function subirPorFragmentos(sessionUrl, archivo, mime, onProgress) {
 
 /* tipo: 'archivo' (va a GENERAL/MES/ÁREA) o 'comprobante' (va a COMPROBANTES).
    Devuelve { link, carpetaId }. */
-async function subirADriveViaScript(archivo, nombreFinal, { tipo = 'archivo', area = '', onProgress = () => {}, mesTexto = '' } = {}) {
+async function subirADriveViaScript(archivo, nombreFinal, { tipo = 'archivo', area = '', onProgress = () => {} } = {}) {
   if (!archivo || !archivo.size) throw new Error(`El archivo "${nombreFinal}" está vacío.`);
   const ext  = (nombreFinal.split('.').pop() || '').toLowerCase();
   const mime = archivo.type || mimeTypePorExtension(ext);
   const mesRep = obtenerMesReporte();
-  const mes = mesTexto || `${MESES_ES[mesRep.getMonth()]} ${mesRep.getFullYear()}`;
+  const mes = `${MESES_ES[mesRep.getMonth()]} ${mesRep.getFullYear()}`;
   const datosBase = { tipo, area, mes, nombre: nombreFinal, mime, tamano: archivo.size };
 
   onProgress(2);
@@ -7404,7 +7307,6 @@ function renderAdmin(docs) {
   $('filtro-resultado').textContent = `${docs.length} registro${docs.length!==1?'s':''} encontrado${docs.length!==1?'s':''}`;
   renderRegistroEnvios();
   { const pp = $('panel-pendientes-envio'); if (pp) pp.style.display = esAdmin() ? '' : 'none'; }
-  { const cm = $('panel-carga-masiva'); if (cm) { cm.style.display = esAdmin() ? '' : 'none'; if (esAdmin()) { try { iniciarPanelCargaMasiva(); } catch (e) { console.warn(e); } } } }
 }
 
 /* ══════════════════════════════════
@@ -7717,307 +7619,6 @@ async function exportarPendientesEnvio() {
 window.generarPendientesEnvio = generarPendientesEnvio;
 window.pintarPendientesEnvio = pintarPendientesEnvio;
 window.exportarPendientesEnvio = exportarPendientesEnvio;
-
-/* ══════════════════════════════════
-   CARGA MASIVA DE INFORMES FIRMADOS — solo administrador
-   Sube varios PDF a la vez a la carpeta Drive de cada área (mismo Apps Script que
-   los envíos normales). El área, el mes y el año se leen del nombre del archivo
-   (formato NN_MES_AREA_AÑO, p. ej. 11_NOVIEMBRE_MANABIECU911_2026); cada archivo
-   queda registrado como envío de su mes reportado con su fecha de recepción.
-   No envía correos ni genera comprobante.
-══════════════════════════════════ */
-let _cmFilas = [];
-let _cmEnCurso = false;
-let _cmAreas = [];
-let _cmEnviosPorMes = new Map();   // periodo -> Map(area en minúsculas -> resumen)
-let _cmIniciado = false;
-let _cmSecuencia = 0;
-const CM_MAX_BYTES = 30 * 1024 * 1024;
-
-const _cmNorm = t => normalizarParaArchivo(t);
-const _cmNombreMes = p => { const [a, m] = p.split('-').map(Number); return `${MESES_ES[m - 1].charAt(0) + MESES_ES[m - 1].slice(1).toLowerCase()} ${a}`; };
-const _cmUltimoPeriodoReportable = () => desplazarPeriodo(obtenerFechaParts().periodo, -1);
-
-async function iniciarPanelCargaMasiva() {
-  if (!esAdmin() || _cmIniciado) return;
-  _cmIniciado = true;
-  const sel = $('cm-mes'); if (!sel) return;
-  const actual = obtenerFechaParts().periodo;
-  sel.innerHTML = '';
-  for (let i = 1; i <= 12; i++) {
-    const p = desplazarPeriodo(actual, -i);
-    const o = document.createElement('option'); o.value = p;
-    o.textContent = _cmNombreMes(p) + (i === 1 ? ' (mes pasado)' : '');
-    sel.appendChild(o);
-  }
-  try {
-    _cmAreas = (await obtenerAreasNovedades()).map(a => String(a || '').trim()).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'));
-  } catch (e) { _cmAreas = []; }
-  const dl = $('cm-areas-datalist');
-  if (dl) dl.innerHTML = _cmAreas.map(a => `<option value="${mantEsc(a)}"></option>`).join('');
-  _cmPintar();
-}
-
-// Ventana de fechas válidas: el mes siguiente al reportado, hasta hoy como máximo
-function _cmVentanaFechas(periodo) {
-  const sig = desplazarPeriodo(periodo, 1), [a, m] = sig.split('-').map(Number);
-  const ultimo = new Date(a, m, 0).getDate();
-  const min = `${sig}-01`;
-  let max = `${sig}-${String(ultimo).padStart(2, '0')}`;
-  const hoy = fechaHoyISO();
-  if (hoy < max) max = hoy;
-  return { min, max, sig };
-}
-
-// Mes en curso de recepción: hoy. Meses ya cerrados: el último día del plazo (a tiempo).
-function _cmFechaDefecto(periodo) {
-  const v = _cmVentanaFechas(periodo), hoy = fechaHoyISO();
-  let def = (v.sig === hoy.slice(0, 7)) ? hoy : `${v.sig}-${String(diaLimiteInformeEntrega()).padStart(2, '0')}`;
-  if (def > v.max) def = v.max;
-  if (def < v.min) def = v.min;
-  return def;
-}
-
-const _CM_MESES_NOMBRE = ['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
-
-// Lee NN_MES_AREA_AÑO del nombre. Devuelve { periodo, area, aviso } (campos vacíos si no se pudo)
-function _cmInterpretarNombre(nombreArchivo) {
-  const limpio = String(nombreArchivo).replace(/\.pdf$/i, '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
-  const re = new RegExp('^\\s*(\\d{1,2})[_\\s-]+(' + _CM_MESES_NOMBRE.join('|') + ')[_\\s-]+(.+?)[_\\s-]+(20\\d{2})(?!\\d)');
-  const m = limpio.match(re);
-  if (!m) return { periodo: '', area: _cmDetectarArea(nombreArchivo), aviso: '' };
-  const idx = _CM_MESES_NOMBRE.indexOf(m[2]) + 1;
-  const periodo = `${m[4]}-${String(idx).padStart(2, '0')}`;
-  let area = '';
-  const an = _cmNorm(m[3]);
-  area = _cmAreas.find(a => _cmNorm(a) === an) || _cmDetectarArea(m[3]) || '';
-  const aviso = (parseInt(m[1], 10) !== idx) ? `El número ${m[1]} no coincide con ${m[2]}` : '';
-  return { periodo, area, aviso };
-}
-
-function _cmDetectarArea(nombreArchivo) {
-  const nf = _cmNorm(String(nombreArchivo).replace(/\.pdf$/i, ''));
-  if (!nf) return '';
-  let mejor = null, empate = false;
-  for (const a of _cmAreas) {
-    const an = _cmNorm(a);
-    if (an.length < 3) continue;
-    let puntos = 0;
-    if (nf === an) puntos = 10000 + an.length;
-    else if (nf.includes(an)) puntos = 1000 + an.length;
-    else if (nf.length >= 4 && an.includes(nf)) puntos = 100 + nf.length;
-    if (!puntos) continue;
-    if (!mejor || puntos > mejor.puntos) { mejor = { area: a, puntos }; empate = false; }
-    else if (puntos === mejor.puntos) empate = true;
-  }
-  return (mejor && !empate) ? mejor.area : '';
-}
-
-async function _cmAsegurarEnvios() {
-  const periodos = [...new Set(_cmFilas.map(f => f.periodo).filter(Boolean))].filter(p => !_cmEnviosPorMes.has(p));
-  for (const p of periodos) {
-    try { _cmEnviosPorMes.set(p, resumirEnviosPorArea(await obtenerEntregasDeMesReportado(p), p)); }
-    catch (e) { console.warn('Carga masiva: no se pudieron leer los envíos de', p, e); _cmEnviosPorMes.set(p, new Map()); }
-  }
-}
-
-async function cambiarMesCargaMasiva() {
-  // El mes por defecto solo afecta a los archivos cuyo nombre no trae mes
-  const def = $('cm-mes')?.value; if (!def || _cmEnCurso) return;
-  _cmFilas.forEach(f => {
-    if (!f.mesDeNombre && !f.mesManual && f.estado !== 'ok') { f.periodo = def; if (!f.fechaManual) f.fecha = _cmFechaDefecto(def); }
-  });
-  await _cmAsegurarEnvios(); _cmRecalcular(); _cmPintar();
-}
-
-async function agregarArchivosCargaMasiva(fileList) {
-  if (!esAdmin() || _cmEnCurso) return;
-  const def = $('cm-mes')?.value || _cmUltimoPeriodoReportable();
-  const rechazados = [];
-  for (const f of Array.from(fileList || [])) {
-    if (!/\.pdf$/i.test(f.name)) { rechazados.push(`${f.name} (no es PDF)`); continue; }
-    if (!f.size) { rechazados.push(`${f.name} (vacío)`); continue; }
-    if (f.size > CM_MAX_BYTES) { rechazados.push(`${f.name} (supera 30 MB)`); continue; }
-    try { if (!(await f.slice(0, 5).text()).startsWith('%PDF')) { rechazados.push(`${f.name} (PDF dañado)`); continue; } } catch (e) {}
-    if (_cmFilas.some(x => x.file.name === f.name && x.file.size === f.size)) continue;   // ya agregado
-    const it = _cmInterpretarNombre(f.name);
-    const periodo = it.periodo || def;
-    _cmFilas.push({ id: ++_cmSecuencia, file: f, area: it.area, periodo, mesDeNombre: !!it.periodo, mesManual: false,
-      fecha: _cmFechaDefecto(periodo), fechaManual: false, aviso: it.aviso,
-      accion: 'subir', manual: false, estado: '', prog: 0, msg: '' });
-  }
-  if (rechazados.length) toast('⚠️ No se agregaron: ' + rechazados.slice(0, 4).join('; ') + (rechazados.length > 4 ? ` y ${rechazados.length - 4} más` : ''), 'err');
-  const inp = $('cm-archivos'); if (inp) inp.value = '';
-  await _cmAsegurarEnvios(); _cmRecalcular(); _cmPintar();
-}
-
-function _cmRecalcular() {
-  const vistas = new Set();
-  const maxPeriodo = _cmUltimoPeriodoReportable();
-  _cmFilas.forEach(f => {
-    if (f.estado === 'ok' || f.estado === 'subiendo') return;
-    const v = _cmVentanaFechas(f.periodo || '0000-00');
-    let est = 'listo';
-    if (!f.area) est = 'sinarea';
-    else if (!/^\d{4}-\d{2}$/.test(f.periodo || '') || f.periodo > maxPeriodo) est = 'mesinvalido';
-    else if (!f.fecha || f.fecha < v.min || f.fecha > v.max) est = 'fechainvalida';
-    else if (f.aviso) est = 'revisar';
-    else if (vistas.has(`${f.area.toLowerCase()}|${f.periodo}`)) est = 'dup';
-    else if ((_cmEnviosPorMes.get(f.periodo) || new Map()).has(f.area.toLowerCase())) est = 'ya';
-    if (f.estado !== 'error') f.estado = est;
-    const bloqueante = ['sinarea', 'mesinvalido', 'fechainvalida'].includes(est);
-    if (bloqueante) f.accion = 'omitir';
-    else if (!f.manual) f.accion = (est === 'listo' || f.estado === 'error') ? 'subir' : 'omitir';
-    if (f.accion === 'subir' && f.area) vistas.add(`${f.area.toLowerCase()}|${f.periodo}`);
-  });
-}
-
-function cambiarAreaCargaMasiva(id, valor) {
-  const f = _cmFilas.find(x => x.id === id); if (!f || _cmEnCurso) return;
-  const v = _cmNorm(valor);
-  const a = _cmAreas.find(x => _cmNorm(x) === v);
-  f.area = a || ''; f.manual = false; if (f.estado === 'error') f.estado = '';
-  if (!a && valor) toast('⚠️ Esa área no existe en el catálogo', 'err');
-  _cmRecalcular(); _cmPintar();
-}
-async function cambiarMesFilaCargaMasiva(id, valor) {
-  const f = _cmFilas.find(x => x.id === id); if (!f || _cmEnCurso || !/^\d{4}-\d{2}$/.test(valor)) return;
-  f.periodo = valor; f.mesManual = true; f.aviso = ''; f.manual = false;
-  if (!f.fechaManual || f.fecha < _cmVentanaFechas(valor).min || f.fecha > _cmVentanaFechas(valor).max) { f.fecha = _cmFechaDefecto(valor); f.fechaManual = false; }
-  if (f.estado === 'error') f.estado = '';
-  await _cmAsegurarEnvios(); _cmRecalcular(); _cmPintar();
-}
-function cambiarFechaFilaCargaMasiva(id, valor) {
-  const f = _cmFilas.find(x => x.id === id); if (!f || _cmEnCurso) return;
-  f.fecha = valor; f.fechaManual = true; _cmRecalcular(); _cmPintar();
-}
-function cambiarAccionCargaMasiva(id, valor) {
-  const f = _cmFilas.find(x => x.id === id); if (!f || _cmEnCurso) return;
-  f.accion = valor; f.manual = true; _cmRecalcular(); _cmPintar();
-}
-function quitarArchivoCargaMasiva(id) {
-  if (_cmEnCurso) return;
-  _cmFilas = _cmFilas.filter(x => x.id !== id); _cmRecalcular(); _cmPintar();
-}
-function limpiarCargaMasiva() {
-  if (_cmEnCurso) return;
-  _cmFilas = []; _cmPintar();
-}
-
-const _CM_ETIQ = {
-  listo:   '<span style="color:#16a34a;font-weight:600;">✅ Listo</span>',
-  ya:      '<span style="color:#d97706;font-weight:600;">🔁 El área ya tiene envío ese mes</span>',
-  dup:     '<span style="color:#d97706;font-weight:600;">🔁 Repetido en esta carga</span>',
-  revisar: '<span style="color:#d97706;font-weight:600;">⚠️ Revise el nombre</span>',
-  sinarea: '<span style="color:#dc2626;font-weight:600;">⚠️ Elija el área</span>',
-  mesinvalido:   '<span style="color:#dc2626;font-weight:600;">⚠️ Mes no válido (aún no es reportable)</span>',
-  fechainvalida: '<span style="color:#dc2626;font-weight:600;">⚠️ Fecha fuera del mes siguiente</span>',
-  subiendo:'<span style="color:#2563eb;font-weight:600;">⏳ Subiendo…</span>',
-  ok:      '<span style="color:#16a34a;font-weight:700;">✅ Subido</span>',
-  error:   '<span style="color:#dc2626;font-weight:700;">❌ Error</span>'
-};
-
-function _cmPintar() {
-  const cont = $('cm-tabla'), res = $('cm-resumen'), btn = $('btn-cm-subir');
-  if (!cont) return;
-  const n = _cmFilas.length;
-  const aSubir = _cmFilas.filter(f => f.accion === 'subir' && f.area && f.estado !== 'ok').length;
-  if (res) {
-    const ok = _cmFilas.filter(f => f.estado === 'ok').length, err = _cmFilas.filter(f => f.estado === 'error').length;
-    res.innerHTML = n ? `<strong>${n}</strong> archivo(s) · para subir: <strong>${aSubir}</strong> · subidos: <strong style="color:#16a34a">${ok}</strong>${err ? ` · con error: <strong style="color:#dc2626">${err}</strong>` : ''}` : 'Agregue los PDF firmados para comenzar.';
-  }
-  if (btn) { btn.disabled = _cmEnCurso || !aSubir; btn.textContent = _cmFilas.some(f => f.estado === 'error') ? `⬆ Reintentar / subir ${aSubir}` : `⬆ Subir ${aSubir || ''} informe(s)`; }
-  const maxP = _cmUltimoPeriodoReportable();
-  cont.innerHTML = n ? _cmFilas.map((f, i) => {
-    const bloqueada = _cmEnCurso || f.estado === 'ok' || f.estado === 'subiendo';
-    const v = _cmVentanaFechas(/^\d{4}-\d{2}$/.test(f.periodo || '') ? f.periodo : maxP);
-    return `<tr>
-      <td class="td-n">${i + 1}</td>
-      <td style="max-width:230px;word-break:break-all;">${mantEsc(f.file.name)}<div class="td-email">${formatSize(f.file.size)}</div></td>
-      <td><input type="text" list="cm-areas-datalist" class="filtro-input" style="min-width:190px;" value="${mantEsc(f.area)}" ${bloqueada ? 'disabled' : ''} placeholder="Escriba o elija el área…" onchange="cambiarAreaCargaMasiva(${f.id}, this.value)"></td>
-      <td><input type="month" class="filtro-input" value="${mantEsc(f.periodo || '')}" max="${maxP}" ${bloqueada ? 'disabled' : ''} onchange="cambiarMesFilaCargaMasiva(${f.id}, this.value)"></td>
-      <td><input type="date" class="filtro-input" value="${mantEsc(f.fecha || '')}" min="${v.min}" max="${v.max}" ${bloqueada ? 'disabled' : ''} onchange="cambiarFechaFilaCargaMasiva(${f.id}, this.value)"></td>
-      <td>${_CM_ETIQ[f.estado] || ''}${f.estado === 'subiendo' ? ` ${f.prog}%` : ''}${f.aviso && f.estado !== 'ok' ? `<div class="td-email" style="color:#d97706">${mantEsc(f.aviso)}</div>` : ''}${f.msg ? `<div class="td-email" style="color:${f.estado === 'error' ? '#dc2626' : 'inherit'}">${mantEsc(f.msg)}</div>` : ''}</td>
-      <td><select class="filtro-select" ${bloqueada || !f.area || ['mesinvalido', 'fechainvalida'].includes(f.estado) ? 'disabled' : ''} onchange="cambiarAccionCargaMasiva(${f.id}, this.value)">
-        <option value="subir"${f.accion === 'subir' ? ' selected' : ''}>Subir</option>
-        <option value="omitir"${f.accion === 'omitir' ? ' selected' : ''}>Omitir</option></select></td>
-      <td>${bloqueada ? '' : `<button type="button" class="btn-acc" onclick="quitarArchivoCargaMasiva(${f.id})" title="Quitar de la lista">✕</button>`}</td>
-    </tr>`;
-  }).join('') : '<tr><td colspan="8" class="td-vacio">Sin archivos</td></tr>';
-}
-
-async function subirCargaMasiva() {
-  if (!esAdmin() || _cmEnCurso) return;
-  _cmRecalcular();
-  const cola = _cmFilas.filter(f => f.accion === 'subir' && f.area && f.estado !== 'ok');
-  if (!cola.length) { toast('No hay archivos para subir', 'err'); return; }
-  const periodosCola = [...new Set(cola.map(f => f.periodo))].sort();
-  const lineas = periodosCola.map(p => `• ${_cmNombreMes(p)}: ${cola.filter(f => f.periodo === p).length}`).join('\n');
-  const ok = await confirmarAccion(`Se subirán ${cola.length} informe(s) firmado(s) como envíos de sus meses reportados:\n${lineas}\n\nNo se envían correos a las áreas.`, 'Carga masiva de informes');
-  if (!ok) return;
-
-  _cmEnCurso = true; _cmPintar();
-  const nuevos = [];
-  let subidos = 0, fallidos = 0;
-  for (const f of cola) {
-    f.estado = 'subiendo'; f.prog = 0; f.msg = ''; _cmPintar();
-    try {
-      const [a, m] = f.periodo.split('-').map(Number);
-      const ts = `${f.fecha}T17:00:00.000Z`;                      // 12:00 hora de Guayaquil
-      const fechaTexto = new Date(ts).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: 'long', year: 'numeric' });
-      const horaTexto  = new Date(ts).toLocaleTimeString('es-EC', { timeZone: 'America/Guayaquil', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      const mesTexto = `${MESES_ES[m - 1]} ${a}`;
-      const base = `${String(m).padStart(2, '0')}_${MESES_ES[m - 1]}_${normalizarParaArchivo(f.area)}_${a}`;
-      const nombreInforme = `${base}_INFORME.pdf`;
-      let ultimo = -1;
-      const r = await subirADriveViaScript(f.file, nombreInforme, { tipo: 'archivo', area: f.area, mesTexto,
-        onProgress: p => { const q = Math.round(p / 10) * 10; if (q !== ultimo) { ultimo = q; f.prog = Math.round(p); _cmPintar(); } } });
-      const mId = String(r.link || '').match(/\/d\/([a-zA-Z0-9-_]+)\//);
-      const registro = 'RCA-' + Date.now().toString(36).toUpperCase() + '-' + f.id;
-      const doc = {
-        uid: usuario.uid, nombre: `Carga masiva · ${usuario.nombre || 'Administrador'}`, email: usuario.email, foto: usuario.foto || '',
-        area: f.area, nombreArchivo: nombreInforme, nombreOriginal: f.file.name, nombreInforme,
-        nombreActa: null, tamanoBytes: f.file.size, tamanoTexto: formatSize(f.file.size),
-        metodo: 'google_drive', storageURL: r.link, informeURL: r.link, actaURL: null, comprobanteURL: null,
-        driveFileId: mId ? mId[1] : null, detalle: 'Informe firmado cargado por el administrador',
-        registro, cargaMasiva: true, periodoReportado: f.periodo, fechaTexto, horaTexto, timestamp: ts
-      };
-      const ref = await window._fb.addDoc(window._fb.collection(db, 'entregas'), doc);
-      nuevos.push({ id: ref.id, ...doc });
-      f.estado = 'ok'; f.msg = ''; subidos++;
-    } catch (e) {
-      console.error('Carga masiva:', e);
-      f.estado = 'error'; f.msg = (e && e.message) || 'Error desconocido'; fallidos++;
-    }
-    _cmPintar();
-  }
-  // Refresco de los datos en pantalla sin releer toda la colección
-  if (nuevos.length) {
-    periodosCola.forEach(p => { _entregasPorPeriodoCache.delete(p); _cmEnviosPorMes.delete(p); });
-    if (docsAdmin.length) docsAdmin = [...nuevos, ...docsAdmin].sort((x, y) => (y.timestamp || '').localeCompare(x.timestamp || ''));
-    _adminTs = 0;   // la próxima vez que se abra la lista se vuelve a leer completa
-    try { await _cmAsegurarEnvios(); } catch (e) {}
-  }
-  try {
-    await registrarEnAuditoria('carga_masiva_informes', null, usuario.email, null, periodosCola.length === 1 ? periodosCola[0] : null,
-      { subidos, fallidos, omitidos: _cmFilas.filter(x => x.accion === 'omitir').length, meses: periodosCola },
-      `Carga masiva de informes firmados (${periodosCola.map(_cmNombreMes).join(', ')}): ${subidos} subidos, ${fallidos} con error`);
-  } catch (e) {}
-  _cmEnCurso = false;
-  _cmRecalcular(); _cmPintar();
-  toast(fallidos ? `⚠️ ${subidos} subidos y ${fallidos} con error. Puede reintentar los fallidos.` : `✅ ${subidos} informe(s) subido(s) correctamente`, fallidos ? 'err' : 'ok');
-}
-
-window.iniciarPanelCargaMasiva = iniciarPanelCargaMasiva;
-window.cambiarMesCargaMasiva = cambiarMesCargaMasiva;
-window.agregarArchivosCargaMasiva = agregarArchivosCargaMasiva;
-window.cambiarAreaCargaMasiva = cambiarAreaCargaMasiva;
-window.cambiarMesFilaCargaMasiva = cambiarMesFilaCargaMasiva;
-window.cambiarFechaFilaCargaMasiva = cambiarFechaFilaCargaMasiva;
-window.cambiarAccionCargaMasiva = cambiarAccionCargaMasiva;
-window.quitarArchivoCargaMasiva = quitarArchivoCargaMasiva;
-window.limpiarCargaMasiva = limpiarCargaMasiva;
-window.subirCargaMasiva = subirCargaMasiva;
 
 function renderizarControlesPaginacion(contenedorId, totalItems, paginaActual, funcCambiarPagina) {
   const totalPaginas = Math.max(1, Math.ceil(totalItems / POR_PAGINA_ENVIOS));
@@ -11324,7 +10925,6 @@ const ACCIONES_AUDITORIA = [
     { v: 'cerrar_mes',                    l: 'Cerrar mes' },
     { v: 'preparar_mes',                  l: 'Preparar mes en todas las áreas' },
     { v: 'crear_mes_anterior',            l: 'Crear mes anterior (retroactivo)' },
-    { v: 'carga_masiva_informes',         l: 'Carga masiva de informes firmados' },
     { v: 'exencion_atraso',               l: 'Excepción del Informe de Atraso' },
   ]},
   { grupo: 'Desbloqueos', items: [
@@ -13664,9 +13264,7 @@ function renderizarLlenadoMes() {
       const contacto = f.contactos.map(c => mantEsc(c.correo) + (c.telefono ? ' · 📞 ' + mantEsc(c.telefono) : '')).join('<br>');
       return `<tr>
         <td>${mantEsc(f.area)}</td>
-        <td>${(f.estado === 'generado' && puedeVerInformeGenerado())
-          ? `<button type="button" class="llm-badge" style="color:${e.color};background:${e.color}22;border:1px solid ${e.color}66;cursor:pointer;font-family:inherit;" title="Ver el informe generado" onclick="verInformeGenerado(${llenadoMesCache.filas.indexOf(f)})">👁 ${e.icono} ${e.etiqueta}</button>`
-          : `<span class="llm-badge" style="color:${e.color};background:${e.color}22">${e.icono} ${e.etiqueta}</span>`}</td>
+        <td><span class="llm-badge" style="color:${e.color};background:${e.color}22">${e.icono} ${e.etiqueta}</span></td>
         <td style="text-align:center">${f.estado === 'sin' ? '—' : `${f.diasLlenos}/${f.total}`}</td>
         <td>${mantEsc(f.pendientes)}</td>
         <td style="text-align:center">${f.intentosUsados === null ? '—' : `${f.intentosUsados} de ${MAX_INTENTOS_REPORTE}`}</td>
@@ -13684,61 +13282,6 @@ function celdasEnvioLlenado(e) {
     <td>${mantEsc(e.nombre) || '—'}<br><small style="color:var(--txt3)">${mantEsc(e.email)}</small></td>
     <td style="white-space:nowrap">${mantEsc(e.fecha)}<br><small style="color:var(--txt3)">${mantEsc(e.hora)}</small></td>`;
 }
-
-
-/* ── Ver el informe generado en una ventana emergente (solo administrador y supervisor) ──
-   El PDF no se guarda como archivo: se reconstruye con los datos y las firmas que quedaron
-   al cerrar el mes. No cambia el estado, no gasta intentos y no escribe nada. */
-const puedeVerInformeGenerado = () => !!(esAdmin() || esSupervisor());
-let _visorInformeUrl = null, _visorInformeNombre = '', _visorInformeCargando = false;
-
-async function verInformeGenerado(idx) {
-  if (!puedeVerInformeGenerado()) { toast('❌ Esta opción es solo para el administrador y el supervisor', 'err'); return; }
-  const fila = llenadoMesCache && llenadoMesCache.filas[idx];
-  if (!fila || _visorInformeCargando) return;
-  const area = fila.area, periodo = llenadoMesCache.periodo;
-  _visorInformeCargando = true;
-  try {
-    toast('⏳ Preparando el informe...', 'ok');
-    const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', area, periodo, 'datos'));
-    const data = snap.exists() ? snap.data() : null;
-    if (!data || !(data.agentes || []).length) { toast('⚠️ No hay datos para armar el informe de esa área', 'err'); return; }
-    const blob = await exportarNovedadesPDF(data, area, periodo, data.elaboradoPor || '', data.responsable || '', false, true);
-    cerrarVisorInforme();
-    _visorInformeUrl = URL.createObjectURL(blob);
-    _visorInformeNombre = `novedades_${area}_${periodo}.pdf`;
-    $('visor-informe-titulo').textContent = `Informe de ${area}`;
-    $('visor-informe-sub').textContent = `Novedades de ${periodo}` + (data.elaboradoPor ? ` · Elaborado por ${data.elaboradoPor}` : '');
-    $('visor-informe-frame').src = _visorInformeUrl;
-    $('modal-visor-informe').style.display = 'flex';
-  } catch (e) {
-    console.error(e);
-    toast('❌ No se pudo armar el informe: ' + (e.message || e), 'err');
-  } finally {
-    _visorInformeCargando = false;
-  }
-}
-
-function cerrarVisorInforme() {
-  const m = $('modal-visor-informe'); if (m) m.style.display = 'none';
-  const fr = $('visor-informe-frame'); if (fr) fr.src = 'about:blank';
-  if (_visorInformeUrl) { URL.revokeObjectURL(_visorInformeUrl); _visorInformeUrl = null; }
-}
-
-function descargarInformeVisor() {
-  if (!_visorInformeUrl) return;
-  const a = document.createElement('a');
-  a.href = _visorInformeUrl; a.download = _visorInformeNombre;
-  document.body.appendChild(a); a.click(); a.remove();
-}
-
-function abrirInformeVisorEnPestana() {
-  if (_visorInformeUrl) window.open(_visorInformeUrl, '_blank');
-}
-window.verInformeGenerado = verInformeGenerado;
-window.cerrarVisorInforme = cerrarVisorInforme;
-window.descargarInformeVisor = descargarInformeVisor;
-window.abrirInformeVisorEnPestana = abrirInformeVisorEnPestana;
 
 function filtrarLlenadoMes(clave) { llenadoMesFiltro = clave; renderizarLlenadoMes(); }
 
