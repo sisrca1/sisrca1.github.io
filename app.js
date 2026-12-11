@@ -677,6 +677,7 @@ async function sincronizarRelojServidor() {
     } finally {
       _reloj.sincronizando = null;
       pintarEstadoRelojAdmin();
+      try { pintarAvisoRelojNovedades(); } catch (_) {}
     }
   })();
   return _reloj.sincronizando;
@@ -685,10 +686,11 @@ async function sincronizarRelojServidor() {
 function iniciarSincronizacionReloj() {
   if (_reloj.iniciado) return;
   _reloj.iniciado = true;
-  setInterval(() => { if (usuario) sincronizarRelojServidor(); }, 10 * 60 * 1000);
+  setInterval(() => { if (usuario) sincronizarRelojServidor(); }, 30 * 60 * 1000);
   setInterval(() => { if (usuario && relojDesfasado()) sincronizarRelojServidor(); }, 5000);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && usuario) sincronizarRelojServidor();
+    // Al volver a la pestaña solo se resincroniza si pasaron más de 10 min (ahorra escrituras)
+    if (!document.hidden && usuario && (_reloj.servidorMs == null || performance.now() - _reloj.perf > 10 * 60 * 1000)) sincronizarRelojServidor();
   });
 }
 
@@ -1279,8 +1281,17 @@ function resetBtn() {
 /* ══════════════════════════════════
    MÓDULO NOVEDADES — Utilidades
 ══════════════════════════════════ */
+// Fecha/hora de Ecuador (Guayaquil, UTC-5, sin horario de verano) tomada de la hora
+// del servidor sincronizada (o, si no hay, del instante UTC del equipo). Devuelve un
+// Date cuyos getters locales (getDate, getMonth...) ya dan la hora de Ecuador, sin
+// importar la zona horaria ni la fecha mal configurada del equipo del usuario.
+function ahoraEcuador() {
+  const e = new Date(ahoraServidor() - 5 * 3600000);
+  return new Date(e.getUTCFullYear(), e.getUTCMonth(), e.getUTCDate(), e.getUTCHours(), e.getUTCMinutes(), e.getUTCSeconds());
+}
+
 function obtenerFechaParts() {
-  const hoy = new Date();
+  const hoy = ahoraEcuador();
   return {
     dia: hoy.getDate(),
     mes: String(hoy.getMonth() + 1).padStart(2, '0'),
@@ -1325,9 +1336,12 @@ const MODOS_LLENADO = {
   mensual: 'Mensual — todo el mes en curso'
 };
 let configCierreCache = null;
+let _configCierreTs = 0;            // cuándo se leyó por última vez con éxito
+let _configCierreAvisoFallo = false;
+const CONFIG_CIERRE_VIGENCIA_MS = 3 * 60 * 1000;   // se vuelve a leer cada 3 min como máximo
 
 async function obtenerConfigCierre(forzarRecarga = false) {
-  if (configCierreCache && !forzarRecarga) return configCierreCache;
+  if (configCierreCache && !forzarRecarga && Date.now() - _configCierreTs < CONFIG_CIERRE_VIGENCIA_MS) return configCierreCache;
   try {
     const ref = window._fb.doc(db, 'sistema', 'config_cierre');
     const snap = await window._fb.getDoc(ref);
@@ -1343,9 +1357,20 @@ async function obtenerConfigCierre(forzarRecarga = false) {
     if (configCierreCache.diaBloqueo < configCierreCache.diaHabilitacion) {
       configCierreCache.diaBloqueo = configCierreCache.diaHabilitacion;
     }
+    _configCierreTs = Date.now();
+    _configCierreAvisoFallo = false;
   } catch(e) {
-    console.warn('No se pudo cargar la configuración de cierre, se usan los valores por defecto:', e);
-    configCierreCache = { ...CONFIG_CIERRE_DEFAULT, actualizadoPor: null, fechaActualizacion: null };
+    console.warn('No se pudo leer la configuración de cierre:', e);
+    // Si ya había una lectura buena se conserva (no se vuelve a «Diario» por un fallo).
+    // Solo si nunca se pudo leer se usan los valores por defecto, y se reintenta en 30 s.
+    if (!configCierreCache) {
+      configCierreCache = { ...CONFIG_CIERRE_DEFAULT, actualizadoPor: null, fechaActualizacion: null };
+    }
+    _configCierreTs = Date.now() - (CONFIG_CIERRE_VIGENCIA_MS - 30000);
+    if (!_configCierreAvisoFallo) {
+      _configCierreAvisoFallo = true;
+      try { toast('⚠️ No se pudo leer la configuración de días abiertos. Se reintentará; si persiste, recargue con Ctrl + F5.', 'err'); } catch (_) {}
+    }
   }
   return configCierreCache;
 }
@@ -1379,7 +1404,7 @@ function obtenerModoLlenado() {
 // Día del mes en que arranca la semana en curso (lunes). Si la semana viene
 // del mes anterior, se corta en el día 1: ese tramo pertenece a otro período
 // y se cierra con el informe de ese mes.
-function diaInicioSemana(referencia = new Date()) {
+function diaInicioSemana(referencia = ahoraEcuador()) {
   const d = new Date(referencia.getFullYear(), referencia.getMonth(), referencia.getDate());
   const diaSemana = d.getDay();                       // 0 = domingo … 6 = sábado
   const desdeLunes = diaSemana === 0 ? 6 : diaSemana - 1;
@@ -1388,7 +1413,7 @@ function diaInicioSemana(referencia = new Date()) {
   return lunes.getMonth() === d.getMonth() ? lunes.getDate() : 1;
 }
 
-function diaEsEditable(dia, referencia = new Date()) {
+function diaEsEditable(dia, referencia = ahoraEcuador()) {
   const diaHoy = referencia.getDate();
   if (dia > diaHoy) return false;                     // nunca se abre un día futuro
   const modo = obtenerModoLlenado();
@@ -1396,6 +1421,10 @@ function diaEsEditable(dia, referencia = new Date()) {
   if (modo === 'semanal') return dia >= diaInicioSemana(referencia);
   return dia === diaHoy;
 }
+
+// Día que todavía no llega (nunca se habilita; no tiene sentido pedir desbloqueo)
+function diaEsFuturo(dia) { return dia > ahoraEcuador().getDate(); }
+const _txtDiaFuturo = () => `Este día aún no llega — solo puede registrar hasta hoy (día ${ahoraEcuador().getDate()})`;
 
 // El día está abierto por la ventana configurada o por un desbloqueo puntual del admin
 function diaAbiertoParaEscritura(dia) {
@@ -1406,9 +1435,56 @@ function diaAbiertoParaEscritura(dia) {
 // Texto para avisar al usuario qué días tiene abiertos
 function descripcionVentanaLlenado() {
   const modo = obtenerModoLlenado();
-  if (modo === 'mensual') return 'Este mes está abierto para registrar cualquier día ya transcurrido.';
-  if (modo === 'semanal') return `Esta semana está abierta desde el día ${diaInicioSemana()} hasta hoy.`;
-  return 'Solo está abierto el día de hoy.';
+  const hoy = ahoraEcuador().getDate();
+  if (modo === 'mensual') return `Modo mensual: días 1 a ${hoy} abiertos (los días futuros no se habilitan).`;
+  if (modo === 'semanal') return `Modo semanal: días ${diaInicioSemana()} a ${hoy} abiertos.`;
+  return `Modo diario: solo está abierto el día de hoy (${hoy}).`;
+}
+
+/* Repinta el aviso de ventana y la tabla cuando cambió la configuración o el día,
+   y avisa si la fecha del equipo del usuario está desfasada respecto a Ecuador. */
+let _ventanaPintada = '';
+function pintarAvisoRelojNovedades() {
+  const el = $('aviso-reloj-equipo'); if (!el) return;
+  const desfase = (_reloj.fuente === 'servidor') ? Math.abs(_reloj.difMs) : 0;
+  if (desfase > 5 * 60 * 1000) {
+    const min = Math.round(desfase / 60000);
+    $('aviso-reloj-equipo-txt').textContent = min >= 1440
+      ? `La fecha de su equipo está desfasada ${Math.round(min / 1440)} día(s). El sistema usa la hora oficial de Ecuador, pero corrija la fecha de su equipo.`
+      : `La hora de su equipo difiere ${min} min de la hora oficial. El sistema usa la hora de Ecuador.`;
+    el.style.display = 'flex';
+  } else {
+    el.style.display = 'none';
+  }
+}
+
+async function refrescarVentanaLlenado(forzar = false) {
+  if (!usuario || !novedadesActuales) return;
+  try {
+    await obtenerConfigCierre(forzar);
+    const huella = `${obtenerModoLlenado()}|${ahoraEcuador().getDate()}`;
+    const txt = $('info-ventana-llenado-txt');
+    if (txt) txt.textContent = descripcionVentanaLlenado();
+    const dia = $('info-dia-actual');
+    if (dia) dia.textContent = `Hoy es día ${ahoraEcuador().getDate()}`;
+    pintarAvisoRelojNovedades();
+    const tablaVisible = $('tabla-novedades-container') && $('tabla-novedades-container').style.display !== 'none';
+    if (huella !== _ventanaPintada) {
+      const habiaPrevio = _ventanaPintada !== '';
+      _ventanaPintada = huella;
+      if (habiaPrevio && tablaVisible && mesActual === obtenerFechaParts().periodo) {
+        renderizarTablaNovedades(ahoraEcuador().getDate());
+      }
+    }
+  } catch (e) { console.warn('No se pudo refrescar la ventana de llenado:', e); }
+}
+
+let _refrescoVentanaIniciado = false;
+function iniciarRefrescoVentanaLlenado() {
+  if (_refrescoVentanaIniciado) return;
+  _refrescoVentanaIniciado = true;
+  setInterval(() => { if (usuario && !document.hidden) refrescarVentanaLlenado(); }, 4 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && usuario) refrescarVentanaLlenado(); });
 }
 
 // Devuelve el período (AAAA-MM) siguiente al indicado
@@ -1748,8 +1824,11 @@ async function cargarNovedadesActuales() {
     const badgeVentana = $('info-ventana-llenado');
     if (badgeVentana) {
       $('info-ventana-llenado-txt').textContent = descripcionVentanaLlenado();
-      badgeVentana.style.display = obtenerModoLlenado() === 'diario' ? 'none' : 'flex';
+      badgeVentana.style.display = 'flex';
     }
+    _ventanaPintada = `${obtenerModoLlenado()}|${ahoraEcuador().getDate()}`;
+    pintarAvisoRelojNovedades();
+    iniciarRefrescoVentanaLlenado();
     // Desde el día de habilitación ya se puede generar el informe del mes anterior
     const reporteHabilitado = diaHoy >= diaHabilitacion;
     // Recién desde el día de bloqueo se corta el registro del mes en curso
@@ -2116,7 +2195,7 @@ function pintarArrastre() {
   if (!arrastreSel) return;
   const { filaTr, diaInicio, diaFin } = arrastreSel;
   const desde = Math.min(diaInicio, diaFin), hasta = Math.max(diaInicio, diaFin);
-  const hoy = new Date().getDate();
+  const hoy = ahoraEcuador().getDate();
   filaTr.querySelectorAll('td[data-dia]').forEach(td => {
     const d = parseInt(td.dataset.dia, 10);
     const dentro = d >= desde && d <= hasta && td.dataset.arrastrable === '1';
@@ -2140,7 +2219,7 @@ function finalizarArrastre() {
   const desde = Math.min(diaInicio, diaFin), hasta = Math.max(diaInicio, diaFin);
 
   // Limpia el sombreado visual, quede o no seleccionado un rango real
-  const hoy = new Date().getDate();
+  const hoy = ahoraEcuador().getDate();
   filaTr.querySelectorAll('td[data-sombreada="1"]').forEach(td => {
     const d = parseInt(td.dataset.dia, 10);
     td.style.backgroundColor = (d === hoy && filaTr.dataset.cierre !== '1') ? 'var(--green-l)' : '';
@@ -2209,9 +2288,15 @@ function renderizarTablaNovedades(diaHoy) {
       th.title = `Clic para marcar "Sin Novedad" (S/N) en todos los agentes — día ${dia}`;
       th.addEventListener('click', () => seleccionarDiaColumna(dia));
     } else {
-      th.style.cursor = 'not-allowed';
-      th.title = 'Día bloqueado — clic para solicitar desbloqueo al administrador';
-      th.addEventListener('click', () => solicitarDesbloqueo(dia));
+      if (diaEsFuturo(dia)) {
+        th.style.cursor = 'default';
+        th.title = _txtDiaFuturo();
+        th.addEventListener('click', () => toast('ℹ️ ' + _txtDiaFuturo(), 'ok'));
+      } else {
+        th.style.cursor = 'not-allowed';
+        th.title = 'Día bloqueado — clic para solicitar desbloqueo al administrador';
+        th.addEventListener('click', () => solicitarDesbloqueo(dia));
+      }
     }
 
     thead.appendChild(th);
@@ -2288,12 +2373,12 @@ function renderizarTablaNovedades(diaHoy) {
         const bloqueado = !diaEsEditable(dia) && !desbloqueadoPorAdmin;
         if (bloqueado) {
           td.style.opacity = '0.5';
-          td.style.cursor = 'not-allowed';
+          td.style.cursor = diaEsFuturo(dia) ? 'default' : 'not-allowed';
           td.style.backgroundColor = 'var(--bg)';
         }
         
         // Resaltar hoy
-        if (dia === new Date().getDate()) {
+        if (dia === ahoraEcuador().getDate()) {
           td.style.backgroundColor = 'var(--green-l)';
           td.style.borderColor = 'var(--green-m)';
           td.style.fontWeight = '600';
@@ -2314,7 +2399,7 @@ function renderizarTablaNovedades(diaHoy) {
           });
           td.addEventListener('mouseout', () => {
             if (arrastreSel) return; // no perder el sombreado mientras se arrastra
-            if (dia === new Date().getDate()) {
+            if (dia === ahoraEcuador().getDate()) {
               td.style.backgroundColor = 'var(--green-l)';
             } else {
               td.style.backgroundColor = '';
@@ -2361,9 +2446,15 @@ function renderizarTablaNovedades(diaHoy) {
             touchInicioPos = null;
           });
         } else {
-          // Día bloqueado: permitir al usuario solicitar desbloqueo
-          td.title = 'Día bloqueado — clic para solicitar desbloqueo al administrador';
-          td.addEventListener('click', () => solicitarDesbloqueo(dia));
+          if (diaEsFuturo(dia)) {
+            // Día que aún no llega: no se ofrece desbloqueo
+            td.title = _txtDiaFuturo();
+            td.addEventListener('click', () => toast('ℹ️ ' + _txtDiaFuturo(), 'ok'));
+          } else {
+            // Día pasado bloqueado: permitir al usuario solicitar desbloqueo
+            td.title = 'Día bloqueado — clic para solicitar desbloqueo al administrador';
+            td.addEventListener('click', () => solicitarDesbloqueo(dia));
+          }
         }
         
         tr.appendChild(td);
@@ -2563,7 +2654,7 @@ function cerrarMenuAccionRapida() {
 function abrirMenuAccionRapida(idx, btnRef) {
   cerrarMenuAccionRapida();
 
-  const dia = new Date().getDate();
+  const dia = ahoraEcuador().getDate();
   const menu = document.createElement('div');
   menu.id = 'menu-accion-rapida';
   menu.style.cssText = `
@@ -2613,7 +2704,9 @@ function abrirMenuAccionRapida(idx, btnRef) {
 
 async function aplicarCodigoRapido(idx, dia, codigo) {
   if (!esAdmin() && !diaAbiertoParaEscritura(dia)) {
-    toast(`❌ Ese día está fuera del plazo de registro. ${descripcionVentanaLlenado()} Para días anteriores, solicite desbloqueo.`, 'err');
+    toast(diaEsFuturo(dia)
+      ? `ℹ️ ${_txtDiaFuturo()}.`
+      : `❌ Ese día está fuera del plazo de registro. ${descripcionVentanaLlenado()} Para días anteriores, solicite desbloqueo.`, diaEsFuturo(dia) ? 'ok' : 'err');
     return;
   }
   const agente = novedadesActuales.agentes[idx];
@@ -2640,7 +2733,7 @@ async function aplicarCodigoRapido(idx, dia, codigo) {
       ultimaModificacion: new Date()
     });
     await registrarEnAuditoria('modificar_novedad', areaActual, usuario.email, dia, mesActual, { codigo }, `Acción rápida: ${agente.apellidosNombres} - Día ${dia} - ${codigo}`);
-    renderizarTablaNovedades(new Date().getDate());
+    renderizarTablaNovedades(ahoraEcuador().getDate());
     verificarDiasPendientes();
     toast(`✅ Marcado como "${codigo}"`, 'ok');
   } catch(e) {
@@ -2735,7 +2828,7 @@ async function combinarDuplicadosArea() {
 let diasPendientesActuales = [];
 
 function verificarDiasPendientes() {
-  const diaHoy = new Date().getDate();
+  const diaHoy = ahoraEcuador().getDate();
   const diasSinCompletar = [];
   
   if (novedadesActuales.diasNoCompletados) {
@@ -3013,7 +3106,7 @@ async function guardarNovedad() {
     );
     
     // Actualizar tabla
-    renderizarTablaNovedades(new Date().getDate());
+    renderizarTablaNovedades(ahoraEcuador().getDate());
     verificarDiasPendientes();
     
     toast(diasAEditar.length > 1 ? `✅ Novedad guardada en ${diasAEditar.length} días` : '✅ Novedad guardada', 'ok');
@@ -3076,7 +3169,7 @@ async function llenarSinNovedadDia(dia) {
       `Auto-relleno S/N: ${novedadesActuales.agentes.length} agentes - Día ${dia}`
     );
 
-    renderizarTablaNovedades(new Date().getDate());
+    renderizarTablaNovedades(ahoraEcuador().getDate());
     toast(`✅ Se llenó "Sin Novedad" para todos los agentes del día ${dia}`, 'ok');
 
   } catch(e) {
@@ -3086,7 +3179,7 @@ async function llenarSinNovedadDia(dia) {
 }
 
 async function llenarSinNovedadHoy() {
-  const hoy = new Date().getDate();
+  const hoy = ahoraEcuador().getDate();
   await llenarSinNovedadDia(hoy);
 }
 
@@ -3366,7 +3459,7 @@ async function llenarMesCompleto() {
     );
     cerrarModalLlenarMes();
     if (esMesActual && mlDoc === novedadesActuales) {
-      renderizarTablaNovedades(new Date().getDate());
+      renderizarTablaNovedades(ahoraEcuador().getDate());
       verificarDiasPendientes();
     } else if (esMesActual) {
       cargarNovedadesActuales();
@@ -3394,7 +3487,9 @@ window.llenarMesCompleto     = llenarMesCompleto;
 async function seleccionarDiaColumna(dia) {
   const bloqueado = !diaAbiertoParaEscritura(dia);
   if (bloqueado && !esAdmin()) {
-    toast(`❌ Ese día está fuera del plazo de registro. ${descripcionVentanaLlenado()}`, 'err');
+    toast(diaEsFuturo(dia)
+      ? `ℹ️ ${_txtDiaFuturo()}.`
+      : `❌ Ese día está fuera del plazo de registro. ${descripcionVentanaLlenado()}`, diaEsFuturo(dia) ? 'ok' : 'err');
     return;
   }
 
@@ -3477,7 +3572,7 @@ function mostrarCierreMes(area, periodo, data, bloqueante = true, cfg = null) {
         : 'Debe generar el informe del mes anterior para continuar registrando el mes en curso. El plazo para corregir novedades del mes anterior ya terminó.';
     } else {
       const diaBloqueo = cfg ? cfg.diaBloqueo : null;
-      const diaHoy = new Date().getDate();
+      const diaHoy = ahoraEcuador().getDate();
       const restantes = diaBloqueo ? (diaBloqueo - diaHoy) : null;
       let plazo = '';
       if (diaBloqueo) {
@@ -5923,7 +6018,7 @@ function actaEsObligatoriaHoy() {
 
 function infoPlazoPorFecha() {
   const ahora           = new Date();
-  const dia             = ahora.getDate();
+  const dia             = ahoraEcuador().getDate();
   const mesPasado       = obtenerMesReporte();
   const nombreMesPasado = mesPasado.toLocaleDateString('es-EC',
     { month:'long', year:'numeric', timeZone:'America/Guayaquil' });
@@ -5962,7 +6057,7 @@ function actualizarContadorActa() {
   if (!cBox || !cTxt) return;
 
   const actaObligatoria = actaEsObligatoriaHoy();
-  const dia = new Date().getDate();
+  const dia = ahoraEcuador().getDate();
   const limiteEntrega = diaLimiteInformeEntrega();
   const exencion = exencionAtrasoVigente($('area-select')?.value);
 
