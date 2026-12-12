@@ -12466,6 +12466,16 @@ async function cargarDesbloqueos() {
       lista.appendChild(av);
     }
 
+    // Pendientes de meses ya cerrados: solo el administrador puede eliminarlas de una vez
+    const anteriores = accionables.filter(x => x.data.mes && x.data.mes < periodoActual);
+    if (anteriores.length && esAdmin()) {
+      const av2 = document.createElement('div');
+      av2.style.cssText = 'margin-top:8px;padding:10px 12px;border:1px dashed #dc2626;border-radius:8px;font-size:12px;color:var(--txt2);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;';
+      av2.innerHTML = `<span>🗓️ ${anteriores.length} solicitud(es) pendiente(s) son de meses anteriores.</span>
+        <button class="btn-acc btn-acc-red" onclick="eliminarDesbloqueosMesesAnteriores()">🗑️ Eliminar solicitudes de meses anteriores</button>`;
+      lista.appendChild(av2);
+    }
+
     // Historial (a demanda)
     const pie = document.createElement('div');
     pie.style.cssText = 'margin-top:6px;';
@@ -12523,6 +12533,45 @@ async function limpiarDesbloqueosObsoletos() {
     toast('❌ Error: ' + e.message, 'err');
   }
 }
+// Elimina (solo administrador) las solicitudes PENDIENTES de meses anteriores al actual
+async function eliminarDesbloqueosMesesAnteriores() {
+  if (!esAdmin()) { toast('❌ Esta opción es solo para el administrador', 'err'); return; }
+  try {
+    const periodoActual = obtenerFechaParts().periodo;
+    const snap = await window._fb.getDocs(window._fb.query(window._fb.collection(db, 'solicitudes'), window._fb.where('estado', '==', 'pendiente')));
+    const viejas = snap.docs.filter(d => { const m = d.data().mes; return m && m < periodoActual; });
+    if (!viejas.length) { toast('No hay solicitudes pendientes de meses anteriores', 'ok'); cargarDesbloqueos(); return; }
+
+    const detalle = viejas.slice(0, 12).map(d => {
+      const x = d.data(), dias = _diasDeSolicitud(x);
+      return `${x.area || '—'} (${x.correoUsuario || '—'}) · ${x.mes}${dias.length ? ' · días ' + dias.join(', ') : ''}`;
+    }).join('  ||  ') + (viejas.length > 12 ? `  ||  … y ${viejas.length - 12} más` : '');
+    const ok = await confirmarAccion(`Se eliminarán ${viejas.length} solicitud(es) pendiente(s) de meses anteriores a ${periodoActual}. Esta acción no se puede deshacer y los usuarios no recibirán respuesta. Detalle: ${detalle}`, 'Eliminar solicitudes de meses anteriores');
+    if (!ok) return;
+
+    let borradas = 0, fallidas = 0;
+    const resumen = [];
+    for (const d of viejas) {
+      const x = d.data();
+      try {
+        await window._fb.deleteDoc(d.ref || window._fb.doc(db, 'solicitudes', d.id));
+        borradas++;
+        resumen.push({ area: x.area || '', correo: x.correoUsuario || '', mes: x.mes || '', dias: _diasDeSolicitud(x) });
+      } catch (e) { console.error(e); fallidas++; }
+    }
+    if (borradas) {
+      await registrarEnAuditoria('eliminar_desbloqueos_meses_anteriores', null, usuario.email, null, periodoActual,
+        { cantidad: borradas, solicitudes: resumen.slice(0, 50) },
+        `${borradas} solicitud(es) de desbloqueo de meses anteriores eliminadas por ${usuario.email}`);
+    }
+    toast(fallidas ? `⚠️ ${borradas} eliminada(s); ${fallidas} no se pudieron eliminar (revise permisos)` : `✅ ${borradas} solicitud(es) eliminada(s)`, fallidas ? 'err' : 'ok');
+    cargarDesbloqueos();
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error: ' + e.message, 'err');
+  }
+}
+window.eliminarDesbloqueosMesesAnteriores = eliminarDesbloqueosMesesAnteriores;
 window.alternarHistorialDesbloqueos = alternarHistorialDesbloqueos;
 window.limpiarDesbloqueosObsoletos = limpiarDesbloqueosObsoletos;
 
