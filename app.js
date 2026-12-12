@@ -1472,6 +1472,7 @@ async function refrescarVentanaLlenado(forzar = false) {
     if (huella !== _ventanaPintada) {
       const habiaPrevio = _ventanaPintada !== '';
       _ventanaPintada = huella;
+      try { verificarDiasPendientes(); } catch (e) {}      // el modo o el día cambió: recalcular el botón
       if (habiaPrevio && tablaVisible && mesActual === obtenerFechaParts().periodo) {
         renderizarTablaNovedades(ahoraEcuador().getDate());
       }
@@ -2849,30 +2850,38 @@ let diasPendientesActuales = [];
 
 function verificarDiasPendientes() {
   const diaHoy = ahoraEcuador().getDate();
-  const diasSinCompletar = [];
-  
+  const sinCompletar = [];
+
   if (novedadesActuales.diasNoCompletados) {
     for (let dia = 1; dia < diaHoy; dia++) {
-      if (novedadesActuales.diasNoCompletados.includes(dia)) {
-        diasSinCompletar.push(dia);
-      }
+      if (novedadesActuales.diasNoCompletados.includes(dia)) sinCompletar.push(dia);
     }
   }
-  
-  diasPendientesActuales = diasSinCompletar;
+  // Los que el modo de llenado ya deja abiertos no se pueden "desbloquear": solo se registran
+  const bloqueados = sinCompletar.filter(d => !_diaYaAbiertoPorModo(d));
+  const abiertos   = sinCompletar.filter(d => _diaYaAbiertoPorModo(d));
+
+  diasPendientesActuales = bloqueados;               // los usa solicitarDesbloqueoTodos
   const btnTodos = $('btn-solicitar-desbloqueo-todos');
 
-  if (diasSinCompletar.length > 0) {
+  if (sinCompletar.length > 0) {
     show('info-dias-pendientes');
-    $('info-pendientes-txt').textContent = `⚠️ Días sin completar: ${diasSinCompletar.join(', ')}`;
-    if (btnTodos) {
-      btnTodos.style.display = '';
-      const txtBtn = $('txt-btn-solicitar-desbloqueo-todos');
-      if (txtBtn) txtBtn.textContent = `Solicitar desbloqueo (${diasSinCompletar.length} días)`;
-    }
+    let txt = `⚠️ Días sin completar: ${sinCompletar.join(', ')}`;
+    if (!bloqueados.length) txt += ' — Ya puede registrarlos: el mes está habilitado.';
+    else if (abiertos.length) txt += ` — Ya puede registrar directamente: ${abiertos.join(', ')}.`;
+    $('info-pendientes-txt').textContent = txt;
   } else {
     hide('info-dias-pendientes');
-    if (btnTodos) btnTodos.style.display = 'none';
+  }
+
+  if (btnTodos) {
+    if (bloqueados.length > 0) {
+      btnTodos.style.display = '';
+      const txtBtn = $('txt-btn-solicitar-desbloqueo-todos');
+      if (txtBtn) txtBtn.textContent = `Solicitar desbloqueo (${bloqueados.length} días)`;
+    } else {
+      btnTodos.style.display = 'none';
+    }
   }
 }
 
@@ -13662,7 +13671,9 @@ function resumirEnviosPorArea(entregas, periodo) {
       enviado: true, cantidad: lista.length,
       nombre: u.nombre || '', email: u.email || '',
       fecha: u.fechaTexto || '', hora: u.horaTexto || '',
-      tardio: _fechaLocalEnvio(u.timestamp).dia > limite && !exencionAtrasoVigente(u.area, _isoLocalEnvio(u.timestamp))
+      tardio: _fechaLocalEnvio(u.timestamp).dia > limite && !exencionAtrasoVigente(u.area, _isoLocalEnvio(u.timestamp)),
+      docs: lista.map(x => ({ fecha: x.fechaTexto || '', hora: x.horaTexto || '', nombre: x.nombre || '',
+                              informeURL: x.informeURL || '', actaURL: x.actaURL || '' }))
     });
   });
   return res;
@@ -13762,16 +13773,21 @@ function renderizarLlenadoMes() {
         <td>${mantEsc(f.pendientes)}</td>
         <td style="text-align:center">${f.intentosUsados === null ? '—' : `${f.intentosUsados} de ${MAX_INTENTOS_REPORTE}`}</td>
         <td style="text-align:center">${f.intentosRestantes === null ? '—' : `<b>${f.intentosRestantes}</b>${f.intentosRestantes === 0 ? `<br><small style="color:var(--txt3)">${situacionIntentos(f)}</small>` : ''}`}</td>
-        ${hayEnvios ? celdasEnvioLlenado(f.envio) : ''}
+        ${hayEnvios ? celdasEnvioLlenado(f.envio, llenadoMesCache ? llenadoMesCache.filas.indexOf(f) : undefined) : ''}
         ${puedeVerContacto ? `<td>${contacto || '<span style="color:var(--txt3)">sin acceso asignado</span>'}</td>` : ''}
       </tr>`;
     }).join('') + '</tbody></table>';
 }
 
-function celdasEnvioLlenado(e) {
+function celdasEnvioLlenado(e, idx) {
   if (!e) return '<td colspan="3" style="color:var(--txt3)">—</td>';
   if (!e.enviado) return '<td><span class="llm-badge" style="color:#dc2626;background:#dc262622">FALTA</span></td><td style="color:var(--txt3)">—</td><td style="color:var(--txt3)">—</td>';
-  return `<td><span class="llm-badge" style="color:${e.tardio ? '#d97706' : '#16a34a'};background:${e.tardio ? '#d9770622' : '#16a34a22'}">${e.tardio ? 'ENVIADO · TARDÍO' : 'ENVIADO'}</span>${e.cantidad > 1 ? `<br><small style="color:var(--txt3)">${e.cantidad} envíos</small>` : ''}</td>
+  const colorE = e.tardio ? '#d97706' : '#16a34a', textoE = e.tardio ? 'ENVIADO · TARDÍO' : 'ENVIADO';
+  const hayPdf = puedeVerInformeGenerado() && idx !== undefined && (e.docs || []).some(d => _idDriveDeUrl(d.informeURL) || _idDriveDeUrl(d.actaURL));
+  const badgeE = hayPdf
+    ? `<button type="button" class="llm-badge" style="color:${colorE};background:${colorE}22;border:1px solid ${colorE}66;cursor:pointer;font-family:inherit;" title="Ver el informe enviado" onclick="verInformeEnviado(${idx})">👁 ${textoE}</button>`
+    : `<span class="llm-badge" style="color:${colorE};background:${colorE}22">${textoE}</span>`;
+  return `<td>${badgeE}${e.cantidad > 1 ? `<br><small style="color:var(--txt3)">${e.cantidad} envíos</small>` : ''}</td>
     <td>${mantEsc(e.nombre) || '—'}<br><small style="color:var(--txt3)">${mantEsc(e.email)}</small></td>
     <td style="white-space:nowrap">${mantEsc(e.fecha)}<br><small style="color:var(--txt3)">${mantEsc(e.hora)}</small></td>`;
 }
@@ -13810,10 +13826,82 @@ async function verInformeGenerado(idx) {
   }
 }
 
+/* ── Ver el PDF que el área ENVIÓ (Informe de entrega / Acta) — solo administrador y supervisor ──
+   Se pide al Apps Script, que valida el rol y entrega el PDF desde la carpeta del sistema.
+   No lee la base de datos: los enlaces ya estaban cargados en la tabla. */
+const _idDriveDeUrl = u => { const m = String(u || '').match(/\/d\/([a-zA-Z0-9_-]{15,80})/) || String(u || '').match(/[?&]id=([a-zA-Z0-9_-]{15,80})/); return m ? m[1] : null; };
+let _visorEnvio = null;          // { area, periodo, docs, envioIdx, tipo }
+const _visorEnvioCache = new Map(); // fileId -> object URL (se liberan al cerrar)
+
+async function verInformeEnviado(idx) {
+  if (!puedeVerInformeGenerado()) { toast('❌ Esta opción es solo para el administrador y el supervisor', 'err'); return; }
+  const fila = llenadoMesCache && llenadoMesCache.filas[idx];
+  if (!fila || !fila.envio || !fila.envio.docs || !fila.envio.docs.length) return;
+  _visorEnvio = { area: fila.area, periodo: llenadoMesCache.periodo, docs: fila.envio.docs, envioIdx: 0, tipo: 'informe' };
+  await _mostrarEnvioVisor();
+}
+
+async function _mostrarEnvioVisor() {
+  const v = _visorEnvio; if (!v || _visorInformeCargando) return;
+  let d = v.docs[v.envioIdx];
+  let id = _idDriveDeUrl(v.tipo === 'acta' ? d.actaURL : d.informeURL);
+  if (!id && v.tipo === 'acta') { v.tipo = 'informe'; id = _idDriveDeUrl(d.informeURL); }
+  if (!id) { toast('⚠️ Ese envío no tiene un PDF que mostrar', 'err'); return; }
+  _visorInformeCargando = true;
+  try {
+    let url = _visorEnvioCache.get(id);
+    if (!url) {
+      toast('⏳ Trayendo el archivo desde Drive...', 'ok');
+      const r = await gasDrive('obtener', { fileId: id });
+      const bin = atob(r.base64), bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      _visorEnvioCache.set(id, url);
+    }
+    const nombreDoc = v.tipo === 'acta' ? 'Acta' : 'Informe de entrega';
+    _visorInformeUrl = url;                         // lo usan Abrir en pestaña / Descargar
+    _visorInformeNombre = `${nombreDoc.replace(/ /g, '_')}_${v.area}_${v.periodo}.pdf`;
+    $('visor-informe-titulo').textContent = `${nombreDoc} enviado — ${v.area}`;
+    $('visor-informe-sub').textContent = `Enviado el ${d.fecha} ${d.hora}` + (d.nombre ? ` · por ${d.nombre}` : '');
+    $('visor-informe-frame').src = url;
+    $('modal-visor-informe').style.display = 'flex';
+    _pintarSelectorEnvioVisor();
+  } catch (e) {
+    console.error(e);
+    toast('❌ ' + (e.message || 'No se pudo traer el archivo'), 'err');
+  } finally {
+    _visorInformeCargando = false;
+  }
+}
+
+function _pintarSelectorEnvioVisor() {
+  const v = _visorEnvio, cont = $('visor-informe-selector'); if (!cont) return;
+  if (!v) { cont.style.display = 'none'; cont.innerHTML = ''; return; }
+  const d = v.docs[v.envioIdx];
+  const btn = (txt, activo, accion) => `<button type="button" class="llm-chip${activo ? ' llm-chip-on' : ''}" style="--c:#16a34a" onclick="${accion}">${txt}</button>`;
+  let h = '';
+  if (_idDriveDeUrl(d.informeURL)) h += btn('📄 Informe de entrega', v.tipo === 'informe', "cambiarDocEnvioVisor('informe')");
+  if (_idDriveDeUrl(d.actaURL))    h += btn('📑 Acta', v.tipo === 'acta', "cambiarDocEnvioVisor('acta')");
+  if (v.docs.length > 1) {
+    h += `<select id="visor-envio-sel" style="margin-left:auto;padding:4px 8px;border-radius:6px;" onchange="cambiarEnvioVisor(this.value)">` +
+      v.docs.map((x, i) => `<option value="${i}"${i === v.envioIdx ? ' selected' : ''}>${i === 0 ? 'Más reciente · ' : ''}${mantEsc(x.fecha)} ${mantEsc(x.hora)}</option>`).join('') + '</select>';
+  }
+  cont.innerHTML = h; cont.style.display = h ? 'flex' : 'none';
+}
+function cambiarDocEnvioVisor(tipo) { if (_visorEnvio) { _visorEnvio.tipo = tipo; _mostrarEnvioVisor(); } }
+function cambiarEnvioVisor(i) { if (_visorEnvio) { _visorEnvio.envioIdx = Number(i) || 0; _mostrarEnvioVisor(); } }
+window.verInformeEnviado = verInformeEnviado;
+window.cambiarDocEnvioVisor = cambiarDocEnvioVisor;
+window.cambiarEnvioVisor = cambiarEnvioVisor;
+
 function cerrarVisorInforme() {
   const m = $('modal-visor-informe'); if (m) m.style.display = 'none';
   const fr = $('visor-informe-frame'); if (fr) fr.src = 'about:blank';
-  if (_visorInformeUrl) { URL.revokeObjectURL(_visorInformeUrl); _visorInformeUrl = null; }
+  const delCache = [..._visorEnvioCache.values()].includes(_visorInformeUrl);
+  if (_visorInformeUrl && !delCache) URL.revokeObjectURL(_visorInformeUrl);
+  _visorInformeUrl = null;
+  _visorEnvioCache.forEach(u => URL.revokeObjectURL(u)); _visorEnvioCache.clear();
+  _visorEnvio = null; _pintarSelectorEnvioVisor();
 }
 
 function descargarInformeVisor() {
