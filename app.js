@@ -391,7 +391,45 @@ async function initFirebase() {
 /* ══════════════════════════════════
    AUTH — solo Google
 ══════════════════════════════════ */
+/* ── Navegadores integrados (WhatsApp, Facebook, Instagram, etc.): Google no deja iniciar sesión ahí ── */
+function esNavegadorIntegrado() {
+  const ua = navigator.userAgent || '';
+  if (/FBAN|FBAV|FB_IAB|Instagram|Messenger|MicroMessenger|Line\/|TikTok|Snapchat|Twitter|LinkedInApp|GSA\//i.test(ua)) return true;
+  if (/Android/i.test(ua) && /; wv\)/i.test(ua)) return true;                    // WebView de Android (incluye WhatsApp)
+  if (/iPhone|iPad|iPod/i.test(ua) && !/Safari\//i.test(ua)) return true;         // WebView de iOS (sin "Safari/")
+  return false;
+}
+
+function mostrarAvisoNavegadorIntegrado() {
+  const av = document.getElementById('aviso-navegador-integrado');
+  if (!av) return false;
+  const integrado = esNavegadorIntegrado();
+  av.style.display = integrado ? 'block' : 'none';
+  const btn = document.getElementById('btn-abrir-chrome');
+  if (btn) btn.style.display = (integrado && /Android/i.test(navigator.userAgent)) ? '' : 'none';
+  return integrado;
+}
+
+function abrirEnChrome() {
+  const u = location.href.replace(/^https?:\/\//, '');
+  location.href = 'intent://' + u + '#Intent;scheme=https;package=com.android.chrome;end';
+}
+
+async function copiarEnlaceSistema() {
+  const url = location.origin + location.pathname;
+  try { await navigator.clipboard.writeText(url); toast('✅ Enlace copiado. Péguelo en Chrome o Safari.', 'ok'); }
+  catch (e) { window.prompt('Copie este enlace y ábralo en Chrome o Safari:', url); }
+}
+window.abrirEnChrome = abrirEnChrome;
+window.copiarEnlaceSistema = copiarEnlaceSistema;
+document.addEventListener('DOMContentLoaded', mostrarAvisoNavegadorIntegrado);
+if (document.readyState !== 'loading') mostrarAvisoNavegadorIntegrado();
+
 async function login() {
+  if (mostrarAvisoNavegadorIntegrado()) {
+    toast('⚠️ Ábralo en Chrome o Safari: desde esta aplicación Google no permite ingresar', 'err');
+    return;
+  }
   try {
     await _firebaseReady;
     const provider = new window._fb.GoogleAuthProvider();
