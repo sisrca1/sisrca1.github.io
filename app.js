@@ -5921,7 +5921,7 @@ document.addEventListener('DOMContentLoaded', async () => {
    SELECTORES DE ARCHIVO
 ══════════════════════════════════ */
 function abrirSelectorArchivo() {
-  const i=document.createElement('input'); i.type='file'; i.accept='.rar,.zip,.pdf'; i.style.display='none';
+  const i=document.createElement('input'); i.type='file'; i.accept='.pdf'; i.style.display='none';
   i.addEventListener('change', () => { if(i.files[0]) seleccionar(i.files[0]); i.remove(); });
   document.body.appendChild(i); i.click();
 }
@@ -5966,7 +5966,7 @@ function quitarActa() {
 
 function seleccionar(f) {
   const ext = f.name.split('.').pop().toLowerCase();
-  if (!['rar','zip','pdf'].includes(ext)) { toast('Solo se aceptan archivos .rar, .zip o .pdf','err'); return; }
+  if (ext !== 'pdf') { toast('Solo se aceptan las novedades firmadas en PDF (.pdf)','err'); return; }
   archivoSeleccionado = f;
   $('fp-nombre').textContent = f.name;
   $('fp-peso').textContent   = formatSize(f.size);
@@ -6204,7 +6204,7 @@ function actualizarBotonEnviar() {
   const hint = $('enviar-hint');
   if (hint) {
     if (!archivoSeleccionado)
-      hint.textContent = 'Suba el archivo (RAR, ZIP o PDF) para habilitar el envío';
+      hint.textContent = 'Suba las novedades firmadas (PDF) para habilitar el envío';
     else if (!informeSeleccionado)
       hint.textContent = '⚠️ El Informe de Entrega PDF es obligatorio';
     else if (!actaSeleccionada && actaObligatoria)
@@ -6983,7 +6983,7 @@ async function subirComprobantePDFaDrive(dataUrl, registro) {
 ══════════════════════════════════ */
 let _envioEnCurso = false;
 async function enviarArchivo() {
-  if (!archivoSeleccionado) { toast('Seleccione un archivo (RAR, ZIP o PDF) primero','err'); return; }
+  if (!archivoSeleccionado) { toast('Seleccione las novedades firmadas (PDF) primero','err'); return; }
   if (!informeSeleccionado) { toast('El Informe de Entrega PDF es obligatorio','err'); return; }
 
   await cargarExencionesAtraso(true);   // lectura fresca: la excepción pudo cambiar o vencer
@@ -7031,11 +7031,11 @@ async function enviarArchivo() {
     const fechaTexto = ahora.toLocaleDateString('es-EC',{timeZone:'America/Guayaquil',day:'2-digit',month:'long',year:'numeric'});
     const horaTexto  = ahora.toLocaleTimeString('es-EC',{timeZone:'America/Guayaquil',hour:'2-digit',minute:'2-digit',second:'2-digit'});
 
-    /* 1. Subir archivo principal (RAR/ZIP/PDF) */
-    pasoEnvio = 'al subir el archivo principal';
+    /* 1. Subir las novedades firmadas (PDF) */
+    pasoEnvio = 'al subir las novedades firmadas';
     setProgreso(10, 'Subiendo archivo a Google Drive...');
     const storageURL = await subirAGoogleDrive(archivoSeleccionado, nombreArchivoFinal,
-      p => setProgreso(10 + Math.round(p*0.20), `Subiendo archivo... ${Math.round(p)}%`));
+      p => setProgreso(10 + Math.round(p*0.20), `Subiendo novedades firmadas... ${Math.round(p)}%`));
 
     /* 2. Subir Informe de Entrega PDF (obligatorio) */
     pasoEnvio = 'al subir el Informe de Entrega';
@@ -13711,7 +13711,9 @@ function resumirEnviosPorArea(entregas, periodo) {
       fecha: u.fechaTexto || '', hora: u.horaTexto || '',
       tardio: _fechaLocalEnvio(u.timestamp).dia > limite && !exencionAtrasoVigente(u.area, _isoLocalEnvio(u.timestamp)),
       docs: lista.map(x => ({ fecha: x.fechaTexto || '', hora: x.horaTexto || '', nombre: x.nombre || '',
-                              informeURL: x.informeURL || '', actaURL: x.actaURL || '' }))
+                              informeURL: x.informeURL || '', actaURL: x.actaURL || '',
+                              // las novedades firmadas solo se muestran si el archivo principal es PDF (envíos antiguos pueden ser RAR/ZIP)
+                              firmadasURL: /\.pdf$/i.test(x.nombreArchivo || '') ? (x.storageURL || '') : '' }))
     });
   });
   return res;
@@ -13821,7 +13823,7 @@ function celdasEnvioLlenado(e, idx) {
   if (!e) return '<td colspan="3" style="color:var(--txt3)">—</td>';
   if (!e.enviado) return '<td><span class="llm-badge" style="color:#dc2626;background:#dc262622">FALTA</span></td><td style="color:var(--txt3)">—</td><td style="color:var(--txt3)">—</td>';
   const colorE = e.tardio ? '#d97706' : '#16a34a', textoE = e.tardio ? 'ENVIADO · TARDÍO' : 'ENVIADO';
-  const hayPdf = puedeVerInformeGenerado() && idx !== undefined && (e.docs || []).some(d => _idDriveDeUrl(d.informeURL) || _idDriveDeUrl(d.actaURL));
+  const hayPdf = puedeVerInformeGenerado() && idx !== undefined && (e.docs || []).some(d => _idDriveDeUrl(d.firmadasURL) || _idDriveDeUrl(d.informeURL) || _idDriveDeUrl(d.actaURL));
   const badgeE = hayPdf
     ? `<button type="button" class="llm-badge" style="color:${colorE};background:${colorE}22;border:1px solid ${colorE}66;cursor:pointer;font-family:inherit;" title="Ver el informe enviado" onclick="verInformeEnviado(${idx})">👁 ${textoE}</button>`
     : `<span class="llm-badge" style="color:${colorE};background:${colorE}22">${textoE}</span>`;
@@ -13875,15 +13877,19 @@ async function verInformeEnviado(idx) {
   if (!puedeVerInformeGenerado()) { toast('❌ Esta opción es solo para el administrador y el supervisor', 'err'); return; }
   const fila = llenadoMesCache && llenadoMesCache.filas[idx];
   if (!fila || !fila.envio || !fila.envio.docs || !fila.envio.docs.length) return;
-  _visorEnvio = { area: fila.area, periodo: llenadoMesCache.periodo, docs: fila.envio.docs, envioIdx: 0, tipo: 'informe' };
+  _visorEnvio = { area: fila.area, periodo: llenadoMesCache.periodo, docs: fila.envio.docs, envioIdx: 0, tipo: 'firmadas' };
   await _mostrarEnvioVisor();
 }
 
 async function _mostrarEnvioVisor() {
   const v = _visorEnvio; if (!v || _visorInformeCargando) return;
   let d = v.docs[v.envioIdx];
-  let id = _idDriveDeUrl(v.tipo === 'acta' ? d.actaURL : d.informeURL);
-  if (!id && v.tipo === 'acta') { v.tipo = 'informe'; id = _idDriveDeUrl(d.informeURL); }
+  const urlDe = t => t === 'acta' ? d.actaURL : (t === 'firmadas' ? d.firmadasURL : d.informeURL);
+  let id = _idDriveDeUrl(urlDe(v.tipo));
+  if (!id) {                                        // ese envío no tiene ese documento: usar el primero disponible
+    const alt = ['firmadas', 'informe', 'acta'].find(t => _idDriveDeUrl(urlDe(t)));
+    if (alt) { v.tipo = alt; id = _idDriveDeUrl(urlDe(alt)); }
+  }
   if (!id) { toast('⚠️ Ese envío no tiene un PDF que mostrar', 'err'); return; }
   _visorInformeCargando = true;
   try {
@@ -13896,7 +13902,7 @@ async function _mostrarEnvioVisor() {
       url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
       _visorEnvioCache.set(id, url);
     }
-    const nombreDoc = v.tipo === 'acta' ? 'Acta' : 'Informe de entrega';
+    const nombreDoc = v.tipo === 'acta' ? 'Acta' : (v.tipo === 'firmadas' ? 'Novedades firmadas' : 'Informe de entrega');
     _visorInformeUrl = url;                         // lo usan Abrir en pestaña / Descargar
     _visorInformeNombre = `${nombreDoc.replace(/ /g, '_')}_${v.area}_${v.periodo}.pdf`;
     $('visor-informe-titulo').textContent = `${nombreDoc} enviado — ${v.area}`;
@@ -13918,6 +13924,7 @@ function _pintarSelectorEnvioVisor() {
   const d = v.docs[v.envioIdx];
   const btn = (txt, activo, accion) => `<button type="button" class="llm-chip${activo ? ' llm-chip-on' : ''}" style="--c:#16a34a" onclick="${accion}">${txt}</button>`;
   let h = '';
+  if (_idDriveDeUrl(d.firmadasURL)) h += btn('✍️ Novedades firmadas', v.tipo === 'firmadas', "cambiarDocEnvioVisor('firmadas')");
   if (_idDriveDeUrl(d.informeURL)) h += btn('📄 Informe de entrega', v.tipo === 'informe', "cambiarDocEnvioVisor('informe')");
   if (_idDriveDeUrl(d.actaURL))    h += btn('📑 Acta', v.tipo === 'acta', "cambiarDocEnvioVisor('acta')");
   if (v.docs.length > 1) {
