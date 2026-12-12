@@ -2433,7 +2433,8 @@ function renderizarTablaNovedades(diaHoy) {
         
         const valor = agente.novedadesPorDia && agente.novedadesPorDia[String(dia)] ? agente.novedadesPorDia[String(dia)] : '';
         td.textContent = valor || '—';
-        
+        if (valor === 'FRA') td.classList.add('cod-fra');     // franco: violeta, para distinguirlo de un vistazo
+
         // Apertura del día según la ventana configurada (diaria / semanal / mensual)
         const desbloqueadoPorAdmin = (novedadesActuales.diasDesbloqueados || []).includes(dia);
         const bloqueado = !diaEsEditable(dia) && !desbloqueadoPorAdmin;
@@ -2770,6 +2771,7 @@ function abrirMenuAccionRapida(idx, btnRef) {
     const item = document.createElement('div');
     item.style.cssText = 'padding:6px 8px;font-size:12px;cursor:pointer;border-radius:6px;';
     item.textContent = `${c} — ${CODIGOS_DESC[c]}`;
+    if (c === 'FRA') item.classList.add('cod-fra');
     item.addEventListener('mouseover', () => item.style.background = 'var(--blue-l)');
     item.addEventListener('mouseout', () => item.style.background = '');
     item.addEventListener('click', (e) => {
@@ -3336,7 +3338,7 @@ function abrirModalFrancos() {
       <div class="modal-header">
         <div>
           <div class="modal-titulo">🗓️ Sugerir francos de fin de semana</div>
-          <div class="modal-sub">${mantEsc(areaActual)} · ${mantEsc(obtenerNombreMes(m))} ${mantEsc(a)} · se pondrá <b>FRA</b> (Franco)</div>
+          <div class="modal-sub">${mantEsc(areaActual)} · ${mantEsc(obtenerNombreMes(m))} ${mantEsc(a)} · se pondrá <b class="cod-fra" style="padding:1px 7px;border-radius:6px;">FRA</b> (Franco)</div>
         </div>
         <button class="modal-cerrar" onclick="cerrarModalFrancos()">✕</button>
       </div>
