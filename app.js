@@ -3278,6 +3278,8 @@ async function llenarSinNovedadDia(dia) {
 
 async function llenarSinNovedadHoy() {
   const hoy = ahoraEcuador().getDate();
+  // Sábado o domingo: se ofrece elegir quiénes tienen franco (FRA) en vez de poner S/N a todos
+  if (_esDiaFinSemana(hoy) && mesActual === obtenerFechaParts().periodo) { abrirModalFrancos(hoy); return; }
   await llenarSinNovedadDia(hoy);
 }
 
@@ -3291,9 +3293,14 @@ const _DIAS_SEM_CORTO = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
 let _frAgentes = [];            // [{ clave, texto }]
 let _frSel = new Set();         // claves marcadas
 let _frAplicando = false;
+let _frDiaUnico = null;         // si es un número: modo «un día» (se abre desde la cabecera del día o «Sin novedad hoy»)
+
+const _esDiaFinSemana = (dia) => { const [a, m] = mesActual.split('-').map(Number); const w = new Date(a, m - 1, dia).getDay(); return w === 0 || w === 6; };
+const _nombreDiaSemana = (dia) => { const [a, m] = mesActual.split('-').map(Number); return ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'][new Date(a, m - 1, dia).getDay()]; };
 
 // Fines de semana del mes en curso, hasta hoy, con indicación de cuáles puede registrar el usuario
 function _frDiasFinSemana() {
+  if (_frDiaUnico) return [{ dia: _frDiaUnico, nombre: _DIAS_SEM_CORTO[new Date(Number(mesActual.slice(0, 4)), Number(mesActual.slice(5)) - 1, _frDiaUnico).getDay()], ok: true, motivo: '' }];
   const [a, m] = mesActual.split('-').map(Number);
   const total = new Date(a, m, 0).getDate();
   const esMesEnCurso = mesActual === obtenerFechaParts().periodo;
@@ -3313,25 +3320,36 @@ function _frDiasFinSemana() {
 
 function _frCalcular() {
   const dias = _frDiasFinSemana().filter(x => x.ok).map(x => x.dia);
-  let casillas = 0, efectivos = 0;
+  let casillas = 0, efectivos = 0, sn = 0;
+  const conResto = _frDiaUnico && (($('fr-resto-sn') || {}).checked);
   (novedadesActuales.agentes || []).forEach(ag => {
-    if (!_frSel.has(mlClave(ag))) return;
     const m = ag.novedadesPorDia || {};
+    if (!_frSel.has(mlClave(ag))) {
+      if (conResto && !m[String(_frDiaUnico)]) sn++;           // el resto: S/N si la casilla está vacía
+      return;
+    }
     const vacias = dias.filter(d => !m[String(d)]).length;
     if (vacias) { casillas += vacias; efectivos++; }
   });
-  return { dias, casillas, efectivos };
+  return { dias, casillas, efectivos, sn };
 }
 
-function abrirModalFrancos() {
+function abrirModalFrancos(diaUnico) {
   if (!areaActual || !novedadesActuales || !Array.isArray(novedadesActuales.agentes) || !novedadesActuales.agentes.length) {
     toast('Primero abra un área que tenga efectivos cargados.', 'err'); return;
   }
+  _frDiaUnico = Number.isInteger(diaUnico) ? diaUnico : null;
   _frAgentes = novedadesActuales.agentes.map(ag => ({
     clave: mlClave(ag),
     texto: `${ag.grado ? mantEsc(ag.grado) + ' ' : ''}${mantEsc(ag.apellidosNombres || '—')}${ag.codigo ? ' <small style="color:var(--txt3)">(' + mantEsc(ag.codigo) + ')</small>' : ''}`
   }));
   _frSel = new Set(_frAgentes.map(a => a.clave));          // todos marcados por defecto
+  let sugeridosPorSemanaAnterior = false;
+  if (_frDiaUnico && _frDiaUnico - 7 >= 1) {
+    // Se sugiere a quienes tuvieron franco el mismo día de la semana anterior
+    const previos = novedadesActuales.agentes.filter(ag => String((ag.novedadesPorDia || {})[String(_frDiaUnico - 7)] || '').toUpperCase() === 'FRA').map(mlClave);
+    if (previos.length) { _frSel = new Set(previos); sugeridosPorSemanaAnterior = true; }
+  }
   const fds = _frDiasFinSemana();
   const [a, m] = mesActual.split('-');
   const chips = fds.map(x => `<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:700;${x.ok ? 'background:#16a34a22;color:#16a34a;' : 'background:#e5e7eb;color:#6b7280;'}" title="${x.ok ? 'Se puede registrar' : mantEsc(x.motivo)}">${x.nombre} ${x.dia}${x.ok ? '' : ' · ' + mantEsc(x.motivo)}</span>`).join('');
@@ -3339,27 +3357,31 @@ function abrirModalFrancos() {
     <div class="modal-card" style="max-width:560px;">
       <div class="modal-header">
         <div>
-          <div class="modal-titulo">🗓️ Sugerir francos de fin de semana</div>
+          <div class="modal-titulo">${_frDiaUnico ? `🗓️ ${mantEsc(_nombreDiaSemana(_frDiaUnico).replace(/^./, c => c.toUpperCase()))} ${_frDiaUnico}: ¿quiénes tienen franco?` : '🗓️ Sugerir francos de fin de semana'}</div>
           <div class="modal-sub">${mantEsc(areaActual)} · ${mantEsc(obtenerNombreMes(m))} ${mantEsc(a)} · se pondrá <b class="cod-fra" style="padding:1px 7px;border-radius:6px;">FRA</b> (Franco)</div>
         </div>
         <button class="modal-cerrar" onclick="cerrarModalFrancos()">✕</button>
       </div>
       <div class="modal-body">
-        <div style="font-size:12px;color:var(--txt2);margin-bottom:6px;">Sábados y domingos del mes (en verde, los que se pueden registrar):</div>
-        <div style="margin-bottom:10px;">${chips || '<span style="color:var(--txt3)">Este mes no tiene fines de semana.</span>'}</div>
+        ${_frDiaUnico
+          ? `<div style="font-size:12px;color:var(--txt2);margin-bottom:10px;">${sugeridosPorSemanaAnterior ? `Se marcaron quienes tuvieron franco el ${mantEsc(_nombreDiaSemana(_frDiaUnico))} ${_frDiaUnico - 7} (semana anterior). Ajuste la lista si hace falta.` : 'Marque a quienes tienen franco hoy.'}</div>`
+          : `<div style="font-size:12px;color:var(--txt2);margin-bottom:6px;">Sábados y domingos del mes (en verde, los que se pueden registrar):</div>
+        <div style="margin-bottom:10px;">${chips || '<span style="color:var(--txt3)">Este mes no tiene fines de semana.</span>'}</div>`}
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <b style="font-size:12px;">Efectivos (desmarque a quienes trabajan fines de semana)</b>
+          <b style="font-size:12px;">${_frDiaUnico ? 'Efectivos con franco (FRA)' : 'Efectivos (desmarque a quienes trabajan fines de semana)'}</b>
           <span style="font-size:12px;"><a href="#" onclick="frMarcarTodos(true);return false;">Todos</a> · <a href="#" onclick="frMarcarTodos(false);return false;">Ninguno</a></span>
         </div>
         <div style="max-height:34vh;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px;">
-          ${_frAgentes.map((ag, i) => `<label style="display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px;cursor:pointer;"><input type="checkbox" id="fr-chk-${i}" checked onchange="frToggle(${i})"> <span>${ag.texto}</span></label>`).join('')}
+          ${_frAgentes.map((ag, i) => `<label style="display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px;cursor:pointer;"><input type="checkbox" id="fr-chk-${i}" ${_frSel.has(ag.clave) ? 'checked' : ''} onchange="frToggle(${i})"> <span>${ag.texto}</span></label>`).join('')}
         </div>
+        ${_frDiaUnico ? `<label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px;cursor:pointer;"><input type="checkbox" id="fr-resto-sn" checked onchange="_frActualizarResumen()"> <span>Al resto de efectivos ponerles <b>S/N</b> (sin novedad)</span></label>
+        <div style="margin-top:6px;font-size:12px;"><a href="#" onclick="frSoloSinNovedad();return false;">Marcar S/N para todos, sin francos</a></div>` : ''}
         <div id="fr-resumen" style="margin-top:10px;font-size:12px;"></div>
         <div style="margin-top:6px;font-size:11px;color:var(--txt3);">Solo se llenan casillas vacías: lo ya registrado (vacaciones, permiso, S/N, etc.) no se toca.</div>
       </div>
       <div class="inf-pie">
         <button type="button" class="inf-btn-cancelar" onclick="cerrarModalFrancos()">Cancelar</button>
-        <button type="button" class="inf-btn-generar" id="btn-fr-aplicar" onclick="aplicarFrancos()">Aplicar FRA</button>
+        <button type="button" class="inf-btn-generar" id="btn-fr-aplicar" onclick="aplicarFrancos()">${_frDiaUnico ? 'Aplicar' : 'Aplicar FRA'}</button>
       </div>
     </div>`;
   $('modal-francos').style.display = 'flex';
@@ -3373,6 +3395,16 @@ function _frActualizarResumen() {
   if (!r.dias.length) {
     el.innerHTML = '<span style="color:#b45309;">No hay fines de semana que usted pueda registrar en este momento.</span>';
     btn.disabled = true; return;
+  }
+  if (_frDiaUnico) {
+    const partes = [];
+    if (r.casillas) partes.push(`<b>FRA</b> a <b>${r.efectivos}</b> efectivo(s)`);
+    if (r.sn) partes.push(`<b>S/N</b> a <b>${r.sn}</b> efectivo(s)`);
+    el.innerHTML = partes.length
+      ? `Se pondrá: ${partes.join(' y ')}.`
+      : '<span style="color:#b45309;">No hay casillas vacías para registrar con esta selección.</span>';
+    btn.disabled = !(r.casillas || r.sn);
+    return;
   }
   el.innerHTML = r.casillas
     ? `Se pondrá <b>FRA</b> en <b>${r.casillas}</b> casilla(s) vacía(s) de <b>${r.efectivos}</b> efectivo(s), en ${r.dias.length} día(s) de fin de semana.`
@@ -3394,7 +3426,8 @@ function cerrarModalFrancos() { const m = $('modal-francos'); if (m) { m.style.d
 async function aplicarFrancos() {
   if (_frAplicando) return;
   const { dias } = _frCalcular();
-  if (!dias.length || !_frSel.size) { toast('Nada que aplicar.', 'err'); return; }
+  if (!dias.length || (!_frSel.size && !_frDiaUnico)) { toast('Nada que aplicar.', 'err'); return; }
+  const restoSN = !!(_frDiaUnico && (($('fr-resto-sn') || {}).checked));
   _frAplicando = true;
   const btn = $('btn-fr-aplicar'); if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
   try {
@@ -3405,8 +3438,20 @@ async function aplicarFrancos() {
     const d = fresco.data();
     let casillas = 0;
     const efectivos = new Set();
+    let casillasSN = 0;
     (d.agentes || []).forEach((ag, i) => {
-      if (!_frSel.has(mlClave(ag))) return;
+      if (!_frSel.has(mlClave(ag))) {
+        // Modo «un día»: al resto se le pone S/N, solo si su casilla está vacía
+        if (restoSN) {
+          if (!ag.novedadesPorDia) ag.novedadesPorDia = {};
+          if (!ag.novedadesPorDia[String(_frDiaUnico)]) {
+            ag.novedadesPorDia[String(_frDiaUnico)] = 'S/N';
+            actualizarObservacionAutomatica(ag, 'S/N');
+            casillasSN++;
+          }
+        }
+        return;
+      }
       if (!ag.novedadesPorDia) ag.novedadesPorDia = {};
       let tocado = false;
       dias.forEach(dia => {
@@ -3417,7 +3462,7 @@ async function aplicarFrancos() {
         if (!String(ag.observaciones || '').trim()) actualizarObservacionAutomatica(ag, 'FRA');   // no pisa una observación existente
       }
     });
-    if (!casillas) { toast('No había casillas vacías: alguien ya las había llenado.', 'err'); _frActualizarResumen(); return; }
+    if (!casillas && !casillasSN) { toast('No había casillas vacías: alguien ya las había llenado.', 'err'); _frActualizarResumen(); return; }
     dias.forEach(dia => mlRecalcularDia(d, dia));
     await window._fb.updateDoc(ref, {
       agentes: d.agentes,
@@ -3426,14 +3471,14 @@ async function aplicarFrancos() {
       ultimaModificacion: new Date()
     });
     await registrarEnAuditoria('sugerir_francos', areaActual, usuario.email, null, mesActual,
-      { codigo: 'FRA', dias, casillas, efectivos: efectivos.size },
-      `Francos de fin de semana (FRA) en ${mesActual}: ${casillas} casillas, ${efectivos.size} efectivos, días ${dias.join(', ')}`);
+      { codigo: 'FRA', dias, casillas, efectivos: efectivos.size, sinNovedadAlResto: casillasSN },
+      `Francos de fin de semana (FRA) en ${mesActual}: ${casillas} casillas, ${efectivos.size} efectivos, días ${dias.join(', ')}` + (casillasSN ? `; S/N al resto: ${casillasSN}` : ''));
     novedadesActuales.agentes = d.agentes;
     novedadesActuales.diasNoCompletados = d.diasNoCompletados || [];
     cerrarModalFrancos();
     renderizarTablaNovedades(ahoraEcuador().getDate());
     verificarDiasPendientes();
-    toast(`✅ Se puso FRA en ${casillas} casilla(s) de ${efectivos.size} efectivo(s).`, 'ok');
+    toast(`✅ ${casillas ? `FRA a ${efectivos.size} efectivo(s)` : ''}${casillas && casillasSN ? ' y ' : ''}${casillasSN ? `S/N a ${casillasSN}` : ''}.`, 'ok');
   } catch (e) {
     console.error('Error aplicando francos:', e);
     toast('❌ Error: ' + e.message, 'err');
@@ -3447,6 +3492,17 @@ window.cerrarModalFrancos = cerrarModalFrancos;
 window.frToggle = frToggle;
 window.frMarcarTodos = frMarcarTodos;
 window.aplicarFrancos = aplicarFrancos;
+window._frActualizarResumen = _frActualizarResumen;
+
+// Desde la ventana de un día: marcar S/N a todos sin francos (comportamiento anterior, con confirmación)
+async function frSoloSinNovedad() {
+  const dia = _frDiaUnico;
+  cerrarModalFrancos();
+  if (!dia) return;
+  const ok = await confirmarAccion(`¿Marcar "Sin Novedad" (S/N) para todos los agentes en el día ${dia}? Esto sobrescribe lo que ya esté cargado ese día.`, `Día ${dia}`);
+  if (ok) await llenarSinNovedadDia(dia);
+}
+window.frSoloSinNovedad = frSoloSinNovedad;
 
 
 /* ══════════════════════════════════════════════════════════════
@@ -3757,6 +3813,9 @@ async function seleccionarDiaColumna(dia) {
       : `❌ Ese día está fuera del plazo de registro. ${descripcionVentanaLlenado()}`, diaEsFuturo(dia) ? 'ok' : 'err');
     return;
   }
+
+  // Sábado o domingo: en lugar de «sobrescribir con S/N», se sugiere el franco (FRA)
+  if (_esDiaFinSemana(dia)) { abrirModalFrancos(dia); return; }
 
   const mensaje = bloqueado
     ? `⚠️ Este día está bloqueado para los usuarios — solo usted, como administrador, puede sobrescribirlo.\n\n¿Marcar "Sin Novedad" (S/N) para todos los agentes en el día ${dia}? Esto sobrescribe lo que ya esté cargado ese día.`
