@@ -93,7 +93,22 @@ async function obtenerLogoCTE() {
   catch(e) { console.warn('No se pudo cargar el logo de la CTE:', e); return null; }
 }
 
-const CODIGOS_VALIDOS = ["S/N", "OA", "X", "CS", "B", "LI", "V", "PE", "FA"];
+const CODIGOS_VALIDOS = ["S/N", "OA", "X", "CS", "B", "LI", "V", "PE", "FRA"];
+// «FA» (franco fin de semana) pasó a «FRA» (franco). Los registros viejos con «FA» se leen como «FRA».
+const CODIGOS_LEGADO = { 'FA': 'FRA' };
+const OBS_LEGADO_FRANCO = 'FRANCO FIN DE SEMANA';
+function normalizarDocNovedades(d) {
+  if (!d || !Array.isArray(d.agentes)) return d;
+  d.agentes.forEach(ag => {
+    if (!ag) return;
+    const m = ag.novedadesPorDia;
+    if (m && typeof m === 'object') {
+      for (const k in m) { const c = CODIGOS_LEGADO[String(m[k] || '').trim().toUpperCase()]; if (c) m[k] = c; }
+    }
+    if (ag.observacionManual !== true && String(ag.observaciones || '').trim() === OBS_LEGADO_FRANCO) ag.observaciones = 'FRANCO';
+  });
+  return d;
+}
 const CODIGOS_DESC = {
   "S/N": "SIN NOVEDAD (normal)",
   "OA":  "OTRA ÁREA — Formulario Único de Traslado (FUT)",
@@ -103,7 +118,7 @@ const CODIGOS_DESC = {
   "LI":  "LICENCIA (Paternidad, Matrimonio, Calamidad, Maternidad)",
   "V":   "VACACIONES",
   "PE":  "PERMISO",
-  "FA":  "FRANCO FIN DE SEMANA"
+  "FRA": "FRANCO"
 };
 
 /* ── Observaciones: lo que una persona escribe nunca se borra solo ──
@@ -120,7 +135,7 @@ const CODIGOS_DESC = {
 // Se incluye también el texto anterior de la X ("AUSENCIA INJUSTIFICADA"): los registros
 // guardados antes del cambio lo tienen como observación automática, y no debe pasar a
 // considerarse escrito a mano (quedaría protegido y no se actualizaría solo).
-const OBSERVACIONES_AUTOMATICAS = new Set([...Object.values(CODIGOS_DESC), 'AUSENCIA INJUSTIFICADA']);
+const OBSERVACIONES_AUTOMATICAS = new Set([...Object.values(CODIGOS_DESC), 'AUSENCIA INJUSTIFICADA', OBS_LEGADO_FRANCO]);
 
 function observacionProtegida(ag) {
   const txt = String((ag && ag.observaciones) || '').trim();
@@ -283,6 +298,17 @@ async function initFirebase() {
       createUserWithEmailAndPassword, signInWithEmailAndPassword,
       sendPasswordResetEmail, updateProfile
     };
+
+    // Lectura de «novedades»: los códigos antiguos «FA» se entregan ya como «FRA»
+    { const _fbGetDoc = getDoc;
+      window._fb.getDoc = async (ref, ...a) => {
+        const snap = await _fbGetDoc(ref, ...a);
+        if (!(ref && String(ref.path || '').indexOf('novedades/') === 0 && snap.exists())) return snap;
+        const datos = normalizarDocNovedades(snap.data());
+        return { id: snap.id, ref: snap.ref, metadata: snap.metadata, exists: () => true, data: () => datos,
+                 get: (campo) => (datos ? datos[campo] : undefined) };
+      };
+    }
 
     // Escrituras que mantienen al día la caché de «personal» y «accesos»
     const _fbSetDoc = setDoc, _fbUpdateDoc = updateDoc, _fbDeleteDoc = deleteDoc,
@@ -1561,7 +1587,8 @@ async function registrarEnAuditoria(accion, area, correoAfectado, dia, mes, deta
 
 function normalizarCodigo(entrada) {
   if (!entrada) return null;
-  return entrada.toUpperCase().trim();
+  const c = entrada.toUpperCase().trim();
+  return CODIGOS_LEGADO[c] || c;                 // «FA» antiguo se entiende como «FRA»
 }
 
 function validarCodigo(codigo) {
@@ -3249,6 +3276,173 @@ async function llenarSinNovedadHoy() {
   const hoy = ahoraEcuador().getDate();
   await llenarSinNovedadDia(hoy);
 }
+
+/* ══════════════════════════════════════════════════════════════
+   SUGERIR FRANCOS DE FIN DE SEMANA (FRA) — secretario y administrador
+   Propone FRA en los sábados y domingos del mes, solo en casillas VACÍAS, solo
+   en los días que el usuario puede registrar y solo para los efectivos marcados
+   (por defecto todos; se desmarca a quienes trabajan fines de semana).
+══════════════════════════════════════════════════════════════ */
+const _DIAS_SEM_CORTO = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+let _frAgentes = [];            // [{ clave, texto }]
+let _frSel = new Set();         // claves marcadas
+let _frAplicando = false;
+
+// Fines de semana del mes en curso, hasta hoy, con indicación de cuáles puede registrar el usuario
+function _frDiasFinSemana() {
+  const [a, m] = mesActual.split('-').map(Number);
+  const total = new Date(a, m, 0).getDate();
+  const esMesEnCurso = mesActual === obtenerFechaParts().periodo;
+  const hoy = ahoraEcuador().getDate();
+  const res = [];
+  for (let d = 1; d <= total; d++) {
+    const dow = new Date(a, m - 1, d).getDay();
+    if (dow !== 0 && dow !== 6) continue;
+    let ok = true, motivo = '';
+    if (esMesEnCurso && d > hoy) { ok = false; motivo = 'aún no llega'; }
+    else if (!esMesEnCurso) { ok = esAdmin(); motivo = 'mes cerrado'; }
+    else if (!esAdmin() && !diaAbiertoParaEscritura(d)) { ok = false; motivo = 'día bloqueado'; }
+    res.push({ dia: d, nombre: _DIAS_SEM_CORTO[dow], ok, motivo });
+  }
+  return res;
+}
+
+function _frCalcular() {
+  const dias = _frDiasFinSemana().filter(x => x.ok).map(x => x.dia);
+  let casillas = 0, efectivos = 0;
+  (novedadesActuales.agentes || []).forEach(ag => {
+    if (!_frSel.has(mlClave(ag))) return;
+    const m = ag.novedadesPorDia || {};
+    const vacias = dias.filter(d => !m[String(d)]).length;
+    if (vacias) { casillas += vacias; efectivos++; }
+  });
+  return { dias, casillas, efectivos };
+}
+
+function abrirModalFrancos() {
+  if (!areaActual || !novedadesActuales || !Array.isArray(novedadesActuales.agentes) || !novedadesActuales.agentes.length) {
+    toast('Primero abra un área que tenga efectivos cargados.', 'err'); return;
+  }
+  _frAgentes = novedadesActuales.agentes.map(ag => ({
+    clave: mlClave(ag),
+    texto: `${ag.grado ? mantEsc(ag.grado) + ' ' : ''}${mantEsc(ag.apellidosNombres || '—')}${ag.codigo ? ' <small style="color:var(--txt3)">(' + mantEsc(ag.codigo) + ')</small>' : ''}`
+  }));
+  _frSel = new Set(_frAgentes.map(a => a.clave));          // todos marcados por defecto
+  const fds = _frDiasFinSemana();
+  const [a, m] = mesActual.split('-');
+  const chips = fds.map(x => `<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:700;${x.ok ? 'background:#16a34a22;color:#16a34a;' : 'background:#e5e7eb;color:#6b7280;'}" title="${x.ok ? 'Se puede registrar' : mantEsc(x.motivo)}">${x.nombre} ${x.dia}${x.ok ? '' : ' · ' + mantEsc(x.motivo)}</span>`).join('');
+  $('modal-francos').innerHTML = `
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-header">
+        <div>
+          <div class="modal-titulo">🗓️ Sugerir francos de fin de semana</div>
+          <div class="modal-sub">${mantEsc(areaActual)} · ${mantEsc(obtenerNombreMes(m))} ${mantEsc(a)} · se pondrá <b>FRA</b> (Franco)</div>
+        </div>
+        <button class="modal-cerrar" onclick="cerrarModalFrancos()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:12px;color:var(--txt2);margin-bottom:6px;">Sábados y domingos del mes (en verde, los que se pueden registrar):</div>
+        <div style="margin-bottom:10px;">${chips || '<span style="color:var(--txt3)">Este mes no tiene fines de semana.</span>'}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <b style="font-size:12px;">Efectivos (desmarque a quienes trabajan fines de semana)</b>
+          <span style="font-size:12px;"><a href="#" onclick="frMarcarTodos(true);return false;">Todos</a> · <a href="#" onclick="frMarcarTodos(false);return false;">Ninguno</a></span>
+        </div>
+        <div style="max-height:34vh;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px;">
+          ${_frAgentes.map((ag, i) => `<label style="display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px;cursor:pointer;"><input type="checkbox" id="fr-chk-${i}" checked onchange="frToggle(${i})"> <span>${ag.texto}</span></label>`).join('')}
+        </div>
+        <div id="fr-resumen" style="margin-top:10px;font-size:12px;"></div>
+        <div style="margin-top:6px;font-size:11px;color:var(--txt3);">Solo se llenan casillas vacías: lo ya registrado (vacaciones, permiso, S/N, etc.) no se toca.</div>
+      </div>
+      <div class="inf-pie">
+        <button type="button" class="inf-btn-cancelar" onclick="cerrarModalFrancos()">Cancelar</button>
+        <button type="button" class="inf-btn-generar" id="btn-fr-aplicar" onclick="aplicarFrancos()">Aplicar FRA</button>
+      </div>
+    </div>`;
+  $('modal-francos').style.display = 'flex';
+  _frActualizarResumen();
+}
+
+function _frActualizarResumen() {
+  const r = _frCalcular();
+  const el = $('fr-resumen'), btn = $('btn-fr-aplicar');
+  if (!el || !btn) return;
+  if (!r.dias.length) {
+    el.innerHTML = '<span style="color:#b45309;">No hay fines de semana que usted pueda registrar en este momento.</span>';
+    btn.disabled = true; return;
+  }
+  el.innerHTML = r.casillas
+    ? `Se pondrá <b>FRA</b> en <b>${r.casillas}</b> casilla(s) vacía(s) de <b>${r.efectivos}</b> efectivo(s), en ${r.dias.length} día(s) de fin de semana.`
+    : '<span style="color:#b45309;">No hay casillas vacías para los efectivos marcados.</span>';
+  btn.disabled = !r.casillas;
+}
+
+function frToggle(i) {
+  const ag = _frAgentes[i]; if (!ag) return;
+  if ($('fr-chk-' + i).checked) _frSel.add(ag.clave); else _frSel.delete(ag.clave);
+  _frActualizarResumen();
+}
+function frMarcarTodos(marcar) {
+  _frAgentes.forEach((ag, i) => { const c = $('fr-chk-' + i); if (c) c.checked = marcar; if (marcar) _frSel.add(ag.clave); else _frSel.delete(ag.clave); });
+  _frActualizarResumen();
+}
+function cerrarModalFrancos() { const m = $('modal-francos'); if (m) { m.style.display = 'none'; m.innerHTML = ''; } }
+
+async function aplicarFrancos() {
+  if (_frAplicando) return;
+  const { dias } = _frCalcular();
+  if (!dias.length || !_frSel.size) { toast('Nada que aplicar.', 'err'); return; }
+  _frAplicando = true;
+  const btn = $('btn-fr-aplicar'); if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
+  try {
+    // Se vuelve a leer el documento para no pisar lo que otra persona registró mientras tanto
+    const ref = window._fb.doc(db, 'novedades', areaActual, mesActual, 'datos');
+    const fresco = await window._fb.getDoc(ref);
+    if (!fresco.exists()) { toast('❌ Ese mes ya no existe en esta área.', 'err'); return; }
+    const d = fresco.data();
+    let casillas = 0;
+    const efectivos = new Set();
+    (d.agentes || []).forEach((ag, i) => {
+      if (!_frSel.has(mlClave(ag))) return;
+      if (!ag.novedadesPorDia) ag.novedadesPorDia = {};
+      let tocado = false;
+      dias.forEach(dia => {
+        if (!ag.novedadesPorDia[String(dia)]) { ag.novedadesPorDia[String(dia)] = 'FRA'; casillas++; tocado = true; }
+      });
+      if (tocado) {
+        efectivos.add(i);
+        if (!String(ag.observaciones || '').trim()) actualizarObservacionAutomatica(ag, 'FRA');   // no pisa una observación existente
+      }
+    });
+    if (!casillas) { toast('No había casillas vacías: alguien ya las había llenado.', 'err'); _frActualizarResumen(); return; }
+    dias.forEach(dia => mlRecalcularDia(d, dia));
+    await window._fb.updateDoc(ref, {
+      agentes: d.agentes,
+      diasNoCompletados: d.diasNoCompletados || [],
+      diasDesbloqueados: d.diasDesbloqueados || [],
+      ultimaModificacion: new Date()
+    });
+    await registrarEnAuditoria('sugerir_francos', areaActual, usuario.email, null, mesActual,
+      { codigo: 'FRA', dias, casillas, efectivos: efectivos.size },
+      `Francos de fin de semana (FRA) en ${mesActual}: ${casillas} casillas, ${efectivos.size} efectivos, días ${dias.join(', ')}`);
+    novedadesActuales.agentes = d.agentes;
+    novedadesActuales.diasNoCompletados = d.diasNoCompletados || [];
+    cerrarModalFrancos();
+    renderizarTablaNovedades(ahoraEcuador().getDate());
+    verificarDiasPendientes();
+    toast(`✅ Se puso FRA en ${casillas} casilla(s) de ${efectivos.size} efectivo(s).`, 'ok');
+  } catch (e) {
+    console.error('Error aplicando francos:', e);
+    toast('❌ Error: ' + e.message, 'err');
+    if (btn) { btn.disabled = false; btn.textContent = 'Aplicar FRA'; }
+  } finally {
+    _frAplicando = false;
+  }
+}
+window.abrirModalFrancos = abrirModalFrancos;
+window.cerrarModalFrancos = cerrarModalFrancos;
+window.frToggle = frToggle;
+window.frMarcarTodos = frMarcarTodos;
+window.aplicarFrancos = aplicarFrancos;
 
 
 /* ══════════════════════════════════════════════════════════════
@@ -13085,7 +13279,7 @@ async function cargarResumenGeneral(prefix = 'resumen') {
   verificarAreasSinAsignar(prefix);
 
   const filasPorArea = [];
-  const totales = { total: 0, 'S/N':0, 'OA':0, 'X':0, 'CS':0, 'B':0, 'LI':0, 'V':0, 'PE':0, 'FA':0 };
+  const totales = { total: 0, 'S/N':0, 'OA':0, 'X':0, 'CS':0, 'B':0, 'LI':0, 'V':0, 'PE':0, 'FRA':0 };
   const detalleAusenciasX = [];
 
   const areasReales = await obtenerAreasNovedades();
@@ -13103,7 +13297,7 @@ async function cargarResumenGeneral(prefix = 'resumen') {
         const agentes = data.agentes || [];
         if (agentes.length === 0) return;
 
-        const conteo = { 'S/N':0, 'OA':0, 'X':0, 'CS':0, 'B':0, 'LI':0, 'V':0, 'PE':0, 'FA':0 };
+        const conteo = { 'S/N':0, 'OA':0, 'X':0, 'CS':0, 'B':0, 'LI':0, 'V':0, 'PE':0, 'FRA':0 };
         agentes.forEach(agente => {
           const dias = agente.novedadesPorDia || {};
           let diasConX = 0;
