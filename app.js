@@ -2434,6 +2434,7 @@ function renderizarTablaNovedades(diaHoy) {
         const valor = agente.novedadesPorDia && agente.novedadesPorDia[String(dia)] ? agente.novedadesPorDia[String(dia)] : '';
         td.textContent = valor || '—';
         if (valor === 'FRA') td.classList.add('cod-fra');     // franco: violeta, para distinguirlo de un vistazo
+        else if (valor === 'X') td.classList.add('cod-x');    // ausencia: rojo
 
         // Apertura del día según la ventana configurada (diaria / semanal / mensual)
         const desbloqueadoPorAdmin = (novedadesActuales.diasDesbloqueados || []).includes(dia);
@@ -2772,6 +2773,7 @@ function abrirMenuAccionRapida(idx, btnRef) {
     item.style.cssText = 'padding:6px 8px;font-size:12px;cursor:pointer;border-radius:6px;';
     item.textContent = `${c} — ${CODIGOS_DESC[c]}`;
     if (c === 'FRA') item.classList.add('cod-fra');
+    else if (c === 'X') item.classList.add('cod-x');
     item.addEventListener('mouseover', () => item.style.background = 'var(--blue-l)');
     item.addEventListener('mouseout', () => item.style.background = '');
     item.addEventListener('click', (e) => {
@@ -5718,6 +5720,21 @@ async function exportarNovedadesPDF(data, area, periodo, elaboradoPor, responsab
         // El punto de "sin novedad" se dibuja como un círculo (ver didDrawCell): así se ve
         // nítido al imprimir y no agranda las filas, como pasaría con una letra más grande.
         if (hookData.cell.raw === '•') hookData.cell.text = [''];
+        // FRA (franco) en verde claro y X (ausencia) en rojo, para ubicarlos de un vistazo
+        const codigoCelda = String(hookData.cell.raw || '').trim().toUpperCase();
+        if (codigoCelda === 'FRA') {
+          hookData.cell.styles.fillColor = [187, 247, 208];
+          hookData.cell.styles.textColor = [22, 101, 52];
+          hookData.cell.styles.fontStyle = 'bold';
+          // Las tres letras deben quedar en UNA línea dentro de la casilla angosta del día
+          hookData.cell.styles.fontSize = 5;
+          hookData.cell.styles.cellPadding = { top: 1, bottom: 1, left: 0.1, right: 0.1 };
+          hookData.cell.styles.overflow = 'visible';
+        } else if (codigoCelda === 'X') {
+          hookData.cell.styles.fillColor = [254, 226, 226];
+          hookData.cell.styles.textColor = [185, 28, 28];
+          hookData.cell.styles.fontStyle = 'bold';
+        }
       }
       // Tamaño de letra fijo y estándar para Apellidos y Nombres (columna 3).
       // Los nombres largos se ajustan a dos líneas dentro de la celda
