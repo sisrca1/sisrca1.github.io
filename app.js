@@ -2068,7 +2068,7 @@ async function cargarNovedadesActuales() {
       // modifica ni se borra, conserva sus novedades, su cierre y sus firmas.
       // Las personas dadas de baja (lista del administrador) no se arrastran. Si esa
       // lista no se puede leer, el mes se crea igual con toda la nómina.
-      const agentesArrastrados = arrastrarNominaMesAnterior(docAnterior, await codigosDeBajaSet());
+      const agentesArrastrados = await arrastrarNominaMesAnterior(docAnterior, await codigosDeBajaSet(), areaActual);
 
       const estructuraInicial = {
         agentes: agentesArrastrados,
@@ -2210,17 +2210,52 @@ function ordenarAgentesPorGrado(agentes) {
    El documento de origen NO se toca: acá únicamente se lee.
    Recibe el snapshot del mes anterior, que cargarNovedadesActuales ya trajo
    para revisar el cierre, así que esto no genera una lectura extra. */
-function arrastrarNominaMesAnterior(docAnterior, codigosBaja) {
+async function arrastrarNominaMesAnterior(docAnterior, codigosBaja, areaDestino, ignorarTraslados) {
   if (!docAnterior || !docAnterior.exists()) return [];
 
   const previos = docAnterior.data().agentes || [];
   const vistos = new Set();
   const nomina = [];
 
+  // Trasladados a otra área: no se arrastran (solo permanecen el mes del traslado).
+  // 1) los que tienen marca (traslados hechos con esta versión)
+  // 2) traslados antiguos sin marca: se verifica el área en la Base de Personal.
+  const excluidos = new Set();
+  const sinMarca = [];
+  previos.forEach(a => {
+    const clave = String(a.codigo || '').replace(/\s+/g, '').toUpperCase();
+    if (!clave) return;
+    if (ignorarTraslados) return;
+    if (a.trasladadoA) excluidos.add(clave); else sinMarca.push({ clave, codigo: String(a.codigo).trim() });
+  });
+  try {
+    const areaSan = areaDestino ? sanitizarNombreArea(areaDestino) : '';
+    if (areaSan && sinMarca.length) {
+      const candidatos = [];
+      for (let i = 0; i < sinMarca.length; i += 25) {
+        const lote = sinMarca.slice(i, i + 25);
+        const res = await Promise.all(lote.map(async x => {
+          try {
+            const s = await window._fb.getDoc(window._fb.doc(db, 'personal', x.codigo));
+            if (!s.exists()) return null;
+            const ar = s.data().area;
+            if (!ar) return null;
+            return sanitizarNombreArea(ar) !== areaSan ? x.clave : null;
+          } catch (e) { return null; }
+        }));
+        res.forEach(r => { if (r) candidatos.push(r); });
+      }
+      // Protección: si casi toda el área "cambió", es un problema de nombres, no traslados
+      if (candidatos.length <= Math.ceil(sinMarca.length * 0.5)) candidatos.forEach(c => excluidos.add(c));
+      else console.warn('Nómina: demasiados efectivos con área distinta; no se excluye a nadie por la Base de Personal');
+    }
+  } catch (e) { console.warn('No se pudo verificar traslados antiguos:', e); }
+
   previos.forEach(a => {
     const codigo = String(a.codigo || '').trim();
     const clave = codigo.replace(/\s+/g, '').toUpperCase();
     if (!codigo || vistos.has(clave)) return; // sin código o duplicado: no se arrastra
+    if (excluidos.has(clave)) return; // trasladado a otra área
     if (codigosBaja && codigosBaja.has(clave)) return; // dado de baja: ya no pertenece al área
     vistos.add(clave);
     nomina.push({
@@ -4457,7 +4492,7 @@ async function prepararMesEnTodasLasAreas() {
           const docAnterior = await window._fb.getDoc(
             window._fb.doc(db, 'novedades', area, periodoAnterior, 'datos')
           );
-          const agentes = arrastrarNominaMesAnterior(docAnterior);
+          const agentes = await arrastrarNominaMesAnterior(docAnterior, null, area);
 
           const estructura = {
             agentes,
@@ -4592,7 +4627,8 @@ async function crearMesPasadoEnArea(area, periodo) {
   if (existente.exists()) return { estado: 'existia' };
 
   const hallado = await buscarNominaParaMesPasado(area, periodo);
-  const agentes = hallado ? arrastrarNominaMesAnterior(hallado.snap) : [];
+  // Mes pasado: no se excluye a nadie por traslados posteriores
+  const agentes = hallado ? await arrastrarNominaMesAnterior(hallado.snap, null, null, true) : [];
 
   const estructura = {
     agentes,
@@ -10259,7 +10295,10 @@ async function aplicarCortesDeArea(cambios, diaCorte, periodo) {
             ...ag,
             grado: c.grado || ag.grado || '',
             apellidosNombres: nombreCompleto || ag.apellidosNombres || '',
-            novedadesPorDia: diasConservados
+            novedadesPorDia: diasConservados,
+            // Marca de traslado: el mes siguiente NO arrastra a este agente a esta área
+            trasladadoA: c.destino,
+            trasladoDia: diaCorte
           };
         }
       }
@@ -10271,9 +10310,12 @@ async function aplicarCortesDeArea(cambios, diaCorte, periodo) {
     if (idxD !== -1) {
       // Ya tenía registro este mes en el área destino (p.ej. vuelve a un
       // área por la que ya había pasado): se fusionan los días sin pisar
-      // lo que ya hubiera cargado ahí.
+      // lo que ya hubiera cargado ahí. Si estaba marcado como trasladado
+      // desde esa área, la marca se quita (vuelve a pertenecerle).
+      const _prev = { ...entradaDestino.agentes[idxD] };
+      delete _prev.trasladadoA; delete _prev.trasladoDia;
       entradaDestino.agentes[idxD] = {
-        ...entradaDestino.agentes[idxD],
+        ..._prev,
         grado: c.grado || entradaDestino.agentes[idxD].grado || '',
         apellidosNombres: nombreCompleto || entradaDestino.agentes[idxD].apellidosNombres || '',
         novedadesPorDia: { ...diasTrasladados, ...(entradaDestino.agentes[idxD].novedadesPorDia || {}) }
