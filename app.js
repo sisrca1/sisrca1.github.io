@@ -14075,7 +14075,7 @@ function resumirEnviosPorArea(entregas, periodo) {
       nombre: u.nombre || '', email: u.email || '',
       fecha: u.fechaTexto || '', hora: u.horaTexto || '',
       tardio: _fechaLocalEnvio(u.timestamp).dia > limite && !exencionAtrasoVigente(u.area, _isoLocalEnvio(u.timestamp)),
-      docs: lista.map(x => ({ fecha: x.fechaTexto || '', hora: x.horaTexto || '', nombre: x.nombre || '',
+      docs: lista.map(x => ({ id: x.id || '', raw: x, fecha: x.fechaTexto || '', hora: x.horaTexto || '', nombre: x.nombre || '',
                               informeURL: x.informeURL || '', actaURL: x.actaURL || '',
                               // las novedades firmadas solo se muestran si el archivo principal es PDF (envíos antiguos pueden ser RAR/ZIP)
                               firmadasURL: /\.pdf$/i.test(x.nombreArchivo || '') ? (x.storageURL || '') : '' }))
@@ -14206,11 +14206,115 @@ function celdasEnvioLlenado(e, idx) {
   const badgeE = hayPdf
     ? `<button type="button" class="llm-badge" style="color:${colorE};background:${colorE}22;border:1px solid ${colorE}66;cursor:pointer;font-family:inherit;" title="Ver el informe enviado" onclick="verInformeEnviado(${idx})">👁 ${textoE}</button>`
     : `<span class="llm-badge" style="color:${colorE};background:${colorE}22">${textoE}</span>`;
-  return `<td>${badgeE}${e.cantidad > 1 ? `<br><small style="color:var(--txt3)">${e.cantidad} envíos</small>` : ''}</td>
+  const btnAnular = (esAdmin() && idx !== undefined)
+    ? `<br><button type="button" class="llm-anular" title="Anular un envío de esta área para que lo corrija" onclick="anularEnvioDialogo(${idx})">🚫 Anular</button>` : '';
+  return `<td>${badgeE}${e.cantidad > 1 ? `<br><small style="color:var(--txt3)">${e.cantidad} envíos</small>` : ''}${btnAnular}</td>
     <td>${mantEsc(e.nombre) || '—'}<br><small style="color:var(--txt3)">${mantEsc(e.email)}</small></td>
     <td style="white-space:nowrap">${mantEsc(e.fecha)}<br><small style="color:var(--txt3)">${mantEsc(e.hora)}</small></td>`;
 }
 
+
+/* ── Anular un envío (solo administrador) ──
+   Se guarda primero una copia completa en Auditoría y luego se elimina el registro de
+   «entregas». Los archivos de Google Drive no se tocan. El área vuelve a poder enviar. */
+let _anularFila = null;
+
+function anularEnvioDialogo(idx) {
+  if (!esAdmin()) { toast('❌ Solo el administrador puede anular envíos', 'err'); return; }
+  const fila = llenadoMesCache && llenadoMesCache.filas[idx];
+  if (!fila || !fila.envio || !fila.envio.enviado) return;
+  _anularFila = fila;
+  _pintarAnularEnvio();
+  $('modal-anular-envio').style.display = 'flex';
+}
+
+function _pintarAnularEnvio() {
+  const fila = _anularFila; if (!fila) return;
+  const docs = (fila.envio && fila.envio.docs) || [];
+  $('anular-envio-area').textContent = `${fila.area} · ${llenadoMesCache.periodo}`;
+  $('anular-envio-lista').innerHTML = docs.map((d, i) => `
+    <label style="display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;cursor:pointer;">
+      <input type="radio" name="anular-envio-sel" value="${i}" ${i === 0 ? 'checked' : ''} style="margin-top:3px;">
+      <span><b>${mantEsc(d.fecha)}</b> · ${mantEsc(d.hora)}<br>
+        <small style="color:var(--txt3)">Envió: ${mantEsc(d.nombre) || '—'} ${d.raw && d.raw.email ? '(' + mantEsc(d.raw.email) + ')' : ''}${d.raw && d.raw.nombreArchivo ? '<br>Archivo: ' + mantEsc(d.raw.nombreArchivo) : ''}</small>
+      </span>
+    </label>`).join('') || '<p class="td-vacio">Sin envíos</p>';
+  $('anular-envio-motivo').value = '';
+  if ($('anular-envio-drive')) $('anular-envio-drive').checked = true;
+  $('btn-anular-envio-ok').disabled = false;
+}
+
+function cerrarModalAnularEnvio() {
+  $('modal-anular-envio').style.display = 'none';
+  _anularFila = null;
+}
+
+async function anularEnvioConfirmar() {
+  if (!esAdmin()) { toast('❌ Solo el administrador puede anular envíos', 'err'); return; }
+  const fila = _anularFila; if (!fila) return;
+  const sel = document.querySelector('input[name="anular-envio-sel"]:checked');
+  const d = sel ? (fila.envio.docs || [])[Number(sel.value)] : null;
+  if (!d || !d.id) { toast('Elija el envío que desea anular', 'err'); return; }
+  const motivo = ($('anular-envio-motivo').value || '').trim();
+  if (motivo.length < 5) { toast('Escriba el motivo de la anulación (mínimo 5 caracteres)', 'err'); $('anular-envio-motivo').focus(); return; }
+  const aPapelera = !!($('anular-envio-drive') && $('anular-envio-drive').checked);
+  const ok = await confirmarAccion(
+    `¿Anular el envío de ${fila.area} del ${d.fecha} ${d.hora}?\n\nSe eliminará de la lista de envíos y el área podrá volver a enviarlo. ` +
+    (aPapelera ? 'Sus archivos se enviarán a la papelera de Google Drive (restaurables ~30 días). ' : 'Los archivos de Google Drive se conservan. ') +
+    'Queda una copia en Auditoría.',
+    'Anular envío');
+  if (!ok) return;
+  const btn = $('btn-anular-envio-ok'); btn.disabled = true;
+  const periodo = llenadoMesCache.periodo;
+  try {
+    const r = d.raw || {};
+    // Archivos de Drive de ESTE envío (sin tocar los que también use otro envío)
+    const idsDe = x => [x.driveFileId, _idDriveDeUrl(x.storageURL), _idDriveDeUrl(x.informeURL), _idDriveDeUrl(x.actaURL)].filter(Boolean);
+    const otros = new Set();
+    (await obtenerEntregasDeMesReportado(periodo)).forEach(x => { if (x.id !== d.id) idsDe(x).forEach(i => otros.add(i)); });
+    const idsDrive = [...new Set(idsDe(r))].filter(i => !otros.has(i));
+    const copia = {};
+    ['area','nombre','email','timestamp','fechaTexto','horaTexto','nombreArchivo','storageURL','informeURL','actaURL','driveFileId','cargaMasiva','periodoReportado']
+      .forEach(k => { if (r[k] !== undefined && r[k] !== null && typeof r[k] !== 'object') copia[k] = r[k]; });
+    // 1) primero la copia en Auditoría: si falla, no se borra nada
+    await window._fb.addDoc(window._fb.collection(db, 'auditoria'), {
+      admin: usuario.email, accion: 'anular_envio', area: fila.area, correoAfectado: r.email || null,
+      dia: null, mes: periodo,
+      detalles: { motivo, entregaId: d.id, envioAnulado: copia, archivosDrive: idsDrive, papeleraDrive: aPapelera },
+      timestamp: new Date(),
+      descripcion: `Envío de ${fila.area} (${d.fecha} ${d.hora}) anulado por ${usuario.email}. Motivo: ${motivo}`
+    });
+    // 2) archivos de Drive a la papelera (si falla, el envío se anula igual y se avisa)
+    let avisoDrive = '';
+    if (aPapelera && idsDrive.length) {
+      try {
+        const rd = await gasDrive('papelera', { fileIds: idsDrive });
+        const fallos = (rd.resultados || []).filter(x => !x.ok);
+        if (fallos.length) avisoDrive = `${fallos.length} archivo(s) no se pudieron enviar a la papelera de Drive (${fallos.map(x => x.error).join('; ')})`;
+      } catch (eD) {
+        avisoDrive = 'Drive no procesó la papelera: ' + (eD.message || eD) + ' (¿actualizó el Apps Script?)';
+      }
+    }
+    // 3) luego se elimina el registro del envío
+    await window._fb.deleteDoc(window._fb.doc(db, 'entregas', d.id));
+    // 4) se actualizan las listas en memoria y la tabla
+    docsAdmin = (docsAdmin || []).filter(x => x.id !== d.id);
+    if (_entregasPorPeriodoCache.has(periodo)) _entregasPorPeriodoCache.set(periodo, _entregasPorPeriodoCache.get(periodo).filter(x => x.id !== d.id));
+    const mapa = resumirEnviosPorArea(await obtenerEntregasDeMesReportado(periodo), periodo);
+    llenadoMesCache.filas.forEach(f => { f.envio = mapa.get(f.area.toLowerCase().trim()) || ENVIO_VACIO; });
+    cerrarModalAnularEnvio();
+    renderizarLlenadoMes();
+    if (avisoDrive) toast('✅ Envío anulado, pero: ' + avisoDrive, 'err');
+    else toast(aPapelera && idsDrive.length ? '✅ Envío anulado y archivos enviados a la papelera de Drive. El área puede volver a enviarlo.' : '✅ Envío anulado. El área puede volver a enviarlo.', 'ok');
+  } catch (e) {
+    console.error(e);
+    btn.disabled = false;
+    toast('❌ No se pudo anular el envío: ' + (e.message || e), 'err');
+  }
+}
+window.anularEnvioDialogo = anularEnvioDialogo;
+window.cerrarModalAnularEnvio = cerrarModalAnularEnvio;
+window.anularEnvioConfirmar = anularEnvioConfirmar;
 
 /* ── Ver el informe generado en una ventana emergente (solo administrador y supervisor) ──
    El PDF no se guarda como archivo: se reconstruye con los datos y las firmas que quedaron
