@@ -14156,12 +14156,14 @@ function renderizarLlenadoMes() {
     chip('todas', 'Todas las áreas', filas.length, '#64748b') +
     Object.entries(ESTADOS_LLENADO).map(([k, e]) => chip(k, `${e.icono} ${e.etiqueta}`, conteo[k], e.color)).join('') +
     (hayEnvios ? chip('sinenvio', '📤 SIN ENVÍO', filas.filter(f => f.envio && !f.envio.enviado).length, '#7c3aed') : '') +
+    (hayEnvios ? chip('multi', '🔁 CON 2 O MÁS ENVÍOS', filas.filter(f => f.envio && f.envio.cantidad >= 2).length, '#d97706') : '') +
     (errores ? `<span class="llm-aviso">⚠️ ${errores} área(s) no se pudieron leer y cuentan como sin información</span>` : '') +
     (enviosAviso ? `<span class="llm-aviso">⚠️ ${enviosAviso}</span>` : '');
 
   let visibles = llenadoMesFiltro === 'todas' ? filas
     : (llenadoMesFiltro === 'sinenvio' ? filas.filter(f => f.envio && !f.envio.enviado)
-    : filas.filter(f => f.estado === llenadoMesFiltro));
+    : (llenadoMesFiltro === 'multi' ? filas.filter(f => f.envio && f.envio.cantidad >= 2)
+    : filas.filter(f => f.estado === llenadoMesFiltro)));
   // Búsqueda por nombre del área o de quien envió (sin importar mayúsculas ni tildes)
   const textoBusq = _normBusquedaLlenado(llenadoMesBusqueda);
   if (textoBusq) {
@@ -14208,7 +14210,7 @@ function celdasEnvioLlenado(e, idx) {
     : `<span class="llm-badge" style="color:${colorE};background:${colorE}22">${textoE}</span>`;
   const btnAnular = (esAdmin() && idx !== undefined)
     ? `<br><button type="button" class="llm-anular" title="Anular un envío de esta área para que lo corrija" onclick="anularEnvioDialogo(${idx})">🚫 Anular</button>` : '';
-  return `<td>${badgeE}${e.cantidad > 1 ? `<br><small style="color:var(--txt3)">${e.cantidad} envíos</small>` : ''}${btnAnular}</td>
+  return `<td>${badgeE}${e.cantidad > 1 ? `<br><span class="llm-badge" style="color:#b45309;background:#fef3c7;border:1px solid #fcd34d;margin-top:4px;">🔁 ${e.cantidad} envíos</span>` : ''}${btnAnular}</td>
     <td>${mantEsc(e.nombre) || '—'}<br><small style="color:var(--txt3)">${mantEsc(e.email)}</small></td>
     <td style="white-space:nowrap">${mantEsc(e.fecha)}<br><small style="color:var(--txt3)">${mantEsc(e.hora)}</small></td>`;
 }
@@ -14605,6 +14607,11 @@ async function exportarLlenadoMesExcel() {
       });
       fila.getCell('estado').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: e.fondoXlsx } };
       fila.getCell('estado').font = { bold: true };
+      if (hayEnvios && f.envio && f.envio.cantidad >= 2) {
+        fila.getCell('envCant').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+        fila.getCell('envCant').font = { bold: true, color: { argb: 'FFB45309' } };
+        fila.getCell('envCant').alignment = { horizontal: 'center' };
+      }
       ['llenos', 'total', 'efectivos', 'intUsados', 'intQuedan'].forEach(k => { fila.getCell(k).alignment = { horizontal: 'center' }; });
     });
     const cab = ws.getRow(1);
