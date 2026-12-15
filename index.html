@@ -35,9 +35,7 @@
   <div class="nav-right" id="nav-sesion" style="display:none">
     <button class="nav-btn" id="nb-novedades" style="display:none">📋 Novedades</button>
     <button class="nav-btn" id="nb-envios" style="display:none">📤 Envíos</button>
-    <button class="nav-btn" id="nb-reportes" style="display:none">📊 Reportes</button>
-    <button class="nav-btn" id="nb-llenado" style="display:none">📅 Áreas que llenaron</button>
-    <button class="nav-btn nav-btn-admin" id="nb-admin" style="display:none">
+    <button class="nav-btn" id="nb-reportes" style="display:none">📊 Reportes</button>    <button class="nav-btn nav-btn-admin" id="nb-admin" style="display:none">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       Panel de control
     </button>
@@ -602,7 +600,6 @@
             <button class="btn-acc btn-acc-blue" onclick="cargarResumenGeneral('rep-resumen')" style="margin-top:18px;">Generar resumen</button>
             <button class="btn-acc btn-acc-green" onclick="exportarResumenGeneralExcel()" style="margin-top:18px;">📥 Exportar a Excel</button>
             <button class="btn-acc btn-acc-ghost" onclick="exportarNombresAreasExcel()" style="margin-top:18px;" title="Un Excel con solo el nombre de cada área del sistema">📋 Exportar nombres de las áreas</button>
-            <button class="btn-acc btn-acc-ghost" onclick="abrirModalLlenadoMes()" style="margin-top:18px;" title="Qué áreas llenaron la información del mes pasado y cuáles no">📅 Áreas que llenaron el mes pasado</button>
           </div>
           <div style="overflow-x:auto">
             <table>
@@ -635,32 +632,6 @@
   </div>
 
   <!-- ═══════════════════════════════
-       VISTA: ÁREAS QUE LLENARON LA INFORMACIÓN (pantalla propia, no ventana emergente)
-  ═══════════════════════════════ -->
-  <div id="vista-llenado" class="vista" style="display:none">
-    <div class="page-hero">
-      <h1 class="page-hero-titulo">📅 Áreas que llenaron la información</h1>
-      <p class="page-hero-sub">Qué áreas completaron el mes, cuáles generaron su informe y cuáles faltan.</p>
-    </div>
-    <div class="page-body page-body-wide">
-      <div class="panel-white" style="padding:16px 20px;">
-        <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:6px;">
-          <div class="form-field" style="max-width:260px;margin-bottom:0;">
-            <label class="form-label">Mes</label>
-            <select id="llm-periodo" class="filtro-select" onchange="analizarLlenadoMes(this.value)"></select>
-          </div>
-          <button type="button" class="btn-acc btn-acc-green" id="btn-llm-excel" onclick="exportarLlenadoMesExcel()" disabled>📥 Descargar Excel</button>
-        </div>
-        <div id="llm-resumen" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px;"></div>
-        <div id="llm-lista" style="max-height:68vh;overflow:auto;border:1px solid var(--border);border-radius:10px;"></div>
-        <p style="font-size:11px;color:var(--txt3);margin:10px 0 0;">
-          El envío se toma del mes reportado elegido (el envío hecho en el mes siguiente). Un día cuenta como lleno cuando todos los efectivos del área tienen código ese día. El sistema no registra quién llenó cada casilla: los días rellenados por el administrador también cuentan.
-        </p>
-      </div>
-    </div>
-  </div>
-
-  <!-- ═══════════════════════════════
        VISTA ADMIN
   ═══════════════════════════════ -->
   <div id="vista-admin" class="vista" style="display:none">
@@ -678,6 +649,7 @@
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="auditoria">📋 Auditoría</button>
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="desbloqueos">🔓 Desbloqueos</button>
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="resumen">📊 Reportes</button>
+          <button class="btn-acc btn-acc-blue admin-tab" data-tab="llenado" id="tab-btn-llenado">📅 Áreas que llenaron</button>
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="areas" id="tab-btn-areas" style="display:none;">🗺️ Áreas</button>
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="config" id="tab-btn-config" style="display:none;">⚙️ Configuración</button>
         </div>
@@ -1318,7 +1290,6 @@
             <button class="btn-acc btn-acc-blue" onclick="cargarResumenGeneral()" style="margin-top:18px;" data-permiso="resumen_ver,resumen_exportar">Generar resumen</button>
             <button class="btn-acc btn-acc-green" onclick="exportarResumenGeneralExcel()" style="margin-top:18px;" data-permiso="resumen_exportar">📥 Exportar a Excel</button>
             <button class="btn-acc btn-acc-ghost" onclick="exportarNombresAreasExcel()" style="margin-top:18px;" data-permiso="resumen_exportar" title="Un Excel con solo el nombre de cada área del sistema">📋 Exportar nombres de las áreas</button>
-            <button class="btn-acc btn-acc-ghost" onclick="abrirModalLlenadoMes()" style="margin-top:18px;" data-permiso="resumen_exportar" title="Qué áreas llenaron la información del mes pasado y cuáles no">📅 Áreas que llenaron el mes pasado</button>
           </div>
           <div id="resumen-areas-sin-asignar" class="info-badge" style="display:none;margin:0 20px 16px;align-items:center;gap:8px;flex-wrap:wrap;"></div>
         </div>
@@ -1373,6 +1344,34 @@
               <tbody id="resumen-detalle-body"></tbody>
             </table>
           </div>
+        </div>
+      </div>
+
+      <!-- TAB: Áreas que llenaron la información -->
+      <div id="admin-tab-llenado" class="admin-tab-content" style="display:none">
+        <div class="panel-white" style="padding:16px 20px;">
+          <div class="sec-titulo">📅 Áreas que llenaron la información</div>
+          <p style="color:var(--txt2);margin-bottom:12px;font-size:12px;">Qué áreas completaron el mes, cuáles generaron su informe y cuáles faltan.</p>
+          <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:6px;">
+            <div class="form-field" style="max-width:260px;margin-bottom:0;">
+              <label class="form-label">Mes</label>
+              <select id="llm-periodo" class="filtro-select" onchange="analizarLlenadoMes(this.value)"></select>
+            </div>
+            <div class="form-field" style="flex:1;min-width:240px;max-width:420px;margin-bottom:0;">
+              <label class="form-label">Buscar área</label>
+              <div style="position:relative;">
+                <input type="text" id="llm-buscar" class="filtro-select" style="width:100%;padding-right:34px;" placeholder="🔍 Buscar área o quien envió…" autocomplete="off" oninput="buscarLlenadoMes(this.value)">
+                <button type="button" id="llm-buscar-limpiar" onclick="limpiarBusquedaLlenadoMes()" title="Limpiar búsqueda" style="display:none;position:absolute;right:6px;top:50%;transform:translateY(-50%);border:none;background:transparent;cursor:pointer;font-size:14px;color:var(--txt3);padding:4px 6px;align-items:center;">✕</button>
+              </div>
+            </div>
+            <button type="button" class="btn-acc btn-acc-green" id="btn-llm-excel" onclick="exportarLlenadoMesExcel()" disabled>📥 Descargar Excel</button>
+          </div>
+          <div id="llm-contador" style="font-size:12px;color:var(--txt3);margin:6px 0 0;min-height:14px;"></div>
+          <div id="llm-resumen" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px;"></div>
+          <div id="llm-lista" style="max-height:68vh;overflow:auto;border:1px solid var(--border);border-radius:10px;"></div>
+          <p style="font-size:11px;color:var(--txt3);margin:10px 0 0;">
+            El envío se toma del mes reportado elegido (el envío hecho en el mes siguiente). Un día cuenta como lleno cuando todos los efectivos del área tienen código ese día. El sistema no registra quién llenó cada casilla: los días rellenados por el administrador también cuentan.
+          </p>
         </div>
       </div>
 
@@ -2577,6 +2576,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261214l"></script>
+<script type="module" src="app.js?v=20261214n"></script>
 </body>
 </html>

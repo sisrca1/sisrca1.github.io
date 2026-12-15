@@ -565,6 +565,7 @@ const tabPermitido = (tabName) => {
   if (esAdmin()) return true;
   if (permisoUsuario?.tipo === 'supervisor') return true;
   if (permisoUsuario?.tipo !== 'parcial') return false;
+  if (tabName === 'llenado') return puedeVerLlenadoMes();
   const grupo = PERMISOS_DISPONIBLES.find(g => g.tab === tabName);
   if (!grupo) return false;
   return grupo.acciones.some(a => (permisoUsuario.acciones || []).includes(a.key));
@@ -600,7 +601,6 @@ async function actualizarVisibilidadNav() {
   debeVerOperativas ? show('nb-envios') : hide('nb-envios');
   tieneAccesoPanel() ? show('nb-admin') : hide('nb-admin');   // Panel de control: admin o con permiso
   (esSupervisor() || tienePermisoAccion('actividad_ver')) ? show('nb-reportes') : hide('nb-reportes');
-  puedeVerLlenadoMes() ? show('nb-llenado') : hide('nb-llenado');
 
   return debeVerOperativas;
 }
@@ -1229,7 +1229,7 @@ function aplicarPermisosBotones() {
 const $       = id => document.getElementById(id);
 const show    = id => { const e=$(id); if(!e) return; e.style.display = ['nav-sesion','nav-guest','nav-right'].includes(id) ? 'flex' : 'block'; };
 const hide    = id => { const e=$(id); if(e) e.style.display='none'; };
-const hideAll = () => ['vista-login','vista-novedades','vista-envios','vista-exito','vista-admin','vista-reportes','vista-llenado'].forEach(hide);
+const hideAll = () => ['vista-login','vista-novedades','vista-envios','vista-exito','vista-admin','vista-reportes'].forEach(hide);
 
 let vistaActual = null;
 
@@ -1242,7 +1242,6 @@ function ir(v) {
   if (v==='vista-novedades') $('nb-novedades')?.classList.add('active');
   if (v==='vista-admin') $('nb-admin')?.classList.add('active');
   if (v==='vista-reportes') $('nb-reportes')?.classList.add('active');
-  if (v==='vista-llenado') $('nb-llenado')?.classList.add('active');
   if (v==='vista-envios') infActualizarTarjeta();
   vistaActual = v;
 }
@@ -1268,9 +1267,6 @@ function actualizarVistaActual() {
     case 'vista-reportes':
       cargarReportesActividad();
       break;
-    case 'vista-llenado':
-      if ($('llm-periodo')?.value) analizarLlenadoMes($('llm-periodo').value);
-      break;
     case 'vista-admin': {
       const tabActiva = document.querySelector('.admin-tab.active')?.dataset.tab;
       if (tabActiva === 'envios')      cargarAdmin();
@@ -1281,6 +1277,7 @@ function actualizarVistaActual() {
       else if (tabActiva === 'importar')    cargarDirectorioPersonal();
       else if (tabActiva === 'areas')       cargarAreasPanel();
       else if (tabActiva === 'config')      cargarConfigPanel();
+      else if (tabActiva === 'llenado' && $('llm-periodo')?.value) analizarLlenadoMes($('llm-periodo').value);
       break;
     }
     default:
@@ -1332,7 +1329,6 @@ function actualizarNav() {
     esAdmin() ? show('nb-envios') : hide('nb-envios');
     tieneAccesoPanel() ? show('nb-admin') : hide('nb-admin');
     (esSupervisor() || tienePermisoAccion('actividad_ver')) ? show('nb-reportes') : hide('nb-reportes');
-    puedeVerLlenadoMes() ? show('nb-llenado') : hide('nb-llenado');
   } else {
     hide('nav-sesion'); show('nav-guest'); hide('nb-admin');
   }
@@ -6180,9 +6176,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('nb-novedades')?.addEventListener('click', () => usuario ? irNovedades() : ir('vista-login'));
   $('nb-envios')?.addEventListener('click', () => usuario ? irEnvios() : ir('vista-login'));
   $('nb-admin')?.addEventListener('click', irAdmin);
-  $('nb-reportes')?.addEventListener('click', () => { if (esSupervisor() || tienePermisoAccion('actividad_ver')) irReportes(); });
-  $('nb-llenado')?.addEventListener('click', () => abrirModalLlenadoMes());
-  $('btn-enviar-otro')?.addEventListener('click', irEnvios);
+  $('nb-reportes')?.addEventListener('click', () => { if (esSupervisor() || tienePermisoAccion('actividad_ver')) irReportes(); });  $('btn-enviar-otro')?.addEventListener('click', irEnvios);
   $('btn-enviar')?.addEventListener('click', enviarArchivo);
   $('btn-filtrar')?.addEventListener('click', aplicarFiltros);
   $('btn-limpiar')?.addEventListener('click', limpiarFiltros);
@@ -6207,6 +6201,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (tabName === 'importar') { cargarDirectorioPersonal(); poblarSelectoresBackupManual(); }
       if (tabName === 'areas') cargarAreasPanel();
       if (tabName === 'config') cargarConfigPanel();
+      if (tabName === 'llenado') iniciarLlenadoMes();
       aplicarPermisosBotones();
     });
   });
@@ -14164,10 +14159,24 @@ function renderizarLlenadoMes() {
     (errores ? `<span class="llm-aviso">⚠️ ${errores} área(s) no se pudieron leer y cuentan como sin información</span>` : '') +
     (enviosAviso ? `<span class="llm-aviso">⚠️ ${enviosAviso}</span>` : '');
 
-  const visibles = llenadoMesFiltro === 'todas' ? filas
+  let visibles = llenadoMesFiltro === 'todas' ? filas
     : (llenadoMesFiltro === 'sinenvio' ? filas.filter(f => f.envio && !f.envio.enviado)
     : filas.filter(f => f.estado === llenadoMesFiltro));
-  if (!visibles.length) { $('llm-lista').innerHTML = '<p class="td-vacio">No hay áreas en este grupo</p>'; return; }
+  // Búsqueda por nombre del área o de quien envió (sin importar mayúsculas ni tildes)
+  const textoBusq = _normBusquedaLlenado(llenadoMesBusqueda);
+  if (textoBusq) {
+    const palabras = textoBusq.split(' ').filter(Boolean);
+    visibles = visibles.filter(f => {
+      const pajar = _normBusquedaLlenado(`${f.area} ${f.envio?.nombre || ''} ${f.envio?.email || ''}`);
+      return palabras.every(p => pajar.includes(p));
+    });
+  }
+  const contador = $('llm-contador');
+  if (contador) contador.textContent = (textoBusq || llenadoMesFiltro !== 'todas')
+    ? `Mostrando ${visibles.length} de ${filas.length} áreas` : '';
+  const btnLimpiar = $('llm-buscar-limpiar');
+  if (btnLimpiar) btnLimpiar.style.display = llenadoMesBusqueda ? 'inline-flex' : 'none';
+  if (!visibles.length) { $('llm-lista').innerHTML = `<p class="td-vacio">${textoBusq ? 'Ninguna área coincide con la búsqueda' : 'No hay áreas en este grupo'}</p>`; return; }
 
   $('llm-lista').innerHTML = `<table class="llm-tabla"><thead><tr>
       <th>Área</th><th>Estado</th><th style="text-align:center">Días llenos</th><th>Días pendientes</th><th style="text-align:center">Intentos usados</th><th style="text-align:center">Le quedan</th>${hayEnvios ? '<th>Envío</th><th>Quién envió</th><th>Fecha y hora</th>' : ''}${puedeVerContacto ? '<th>Contacto</th>' : ''}
@@ -14336,17 +14345,36 @@ window.abrirInformeVisorEnPestana = abrirInformeVisorEnPestana;
 
 function filtrarLlenadoMes(clave) { llenadoMesFiltro = clave; renderizarLlenadoMes(); }
 
+let llenadoMesBusqueda = '';
+const _normBusquedaLlenado = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+function buscarLlenadoMes(texto) { llenadoMesBusqueda = texto || ''; renderizarLlenadoMes(); }
+function limpiarBusquedaLlenadoMes() {
+  const i = $('llm-buscar'); if (i) { i.value = ''; i.focus(); }
+  buscarLlenadoMes('');
+}
+window.buscarLlenadoMes = buscarLlenadoMes;
+window.limpiarBusquedaLlenadoMes = limpiarBusquedaLlenadoMes;
+
 function puedeVerLlenadoMes() {
   return !!(esAdmin() || tienePermisoAccion('resumen_exportar') || tienePermisoAccion('resumen_ver'));
 }
 
-/* Ahora abre una pantalla propia (vista-llenado), no una ventana emergente.
-   Se conserva el nombre de la función porque los botones existentes la llaman. */
+/* Va a la pestaña «Áreas que llenaron» del Panel de control.
+   Se conserva el nombre porque los botones existentes la llaman. */
 function abrirModalLlenadoMes() {
   if (!puedeVerLlenadoMes()) {
     toast('❌ No tiene permiso para ver esta información', 'err');
     return;
   }
+  irAdmin();
+  document.querySelector('.admin-tab[data-tab="llenado"]')?.click();
+  window.scrollTo(0, 0);
+}
+
+/* Prepara la pestaña: lista de meses (por defecto el mes pasado) y carga la tabla. */
+function iniciarLlenadoMes() {
+  llenadoMesBusqueda = '';
+  if ($('llm-buscar')) $('llm-buscar').value = '';
   const hoy = obtenerFechaParts();
   const mesPasado = obtenerPeriodoAnterior(hoy.periodo);
   const opciones = [];
@@ -14359,8 +14387,6 @@ function abrirModalLlenadoMes() {
   const sel = $('llm-periodo');
   sel.innerHTML = opciones.join('');
   sel.value = mesPasado;
-  ir('vista-llenado');
-  window.scrollTo(0, 0);
   analizarLlenadoMes(mesPasado);
 }
 
