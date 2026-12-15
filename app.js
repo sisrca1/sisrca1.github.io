@@ -14224,6 +14224,9 @@ function anularEnvioDialogo(idx) {
   const fila = llenadoMesCache && llenadoMesCache.filas[idx];
   if (!fila || !fila.envio || !fila.envio.enviado) return;
   _anularFila = fila;
+  _guardarModalAnularOriginal();
+  _restaurarModalAnular();
+  $('modal-anular-envio').querySelector('.modal-titulo').textContent = '🚫 Anular envío';
   _pintarAnularEnvio();
   $('modal-anular-envio').style.display = 'flex';
 }
@@ -14247,6 +14250,31 @@ function _pintarAnularEnvio() {
 function cerrarModalAnularEnvio() {
   $('modal-anular-envio').style.display = 'none';
   _anularFila = null;
+}
+
+/* Informe final (no desaparece solo): qué pasó con el envío y con cada archivo de Drive */
+let _anularModalOrig = null;
+function _guardarModalAnularOriginal() {
+  if (_anularModalOrig) return;
+  const m = $('modal-anular-envio');
+  _anularModalOrig = { body: m.querySelector('.modal-body').innerHTML, pie: m.querySelector('.inf-pie').innerHTML };
+}
+function _restaurarModalAnular() {
+  if (!_anularModalOrig) return;
+  const m = $('modal-anular-envio');
+  m.querySelector('.modal-body').innerHTML = _anularModalOrig.body;
+  m.querySelector('.inf-pie').innerHTML = _anularModalOrig.pie;
+}
+function _mostrarResultadoAnulacion(area, lineas) {
+  const m = $('modal-anular-envio');
+  const hayFallo = lineas.some(l => l.ok === false);
+  m.querySelector('.modal-titulo').textContent = hayFallo ? '⚠️ Envío anulado, revise Drive' : '✅ Envío anulado';
+  m.querySelector('.modal-body').innerHTML =
+    `<p style="font-size:13px;margin:0 0 10px;">El envío de <b>${mantEsc(area)}</b> se anuló: ya no aparece en la lista y el área puede volver a enviarlo. Quedó una copia en Auditoría.</p>` +
+    `<div style="font-size:12.5px;">` + lineas.map(l =>
+      `<div style="padding:8px 10px;border-radius:8px;margin-bottom:6px;background:${l.ok === false ? '#fee2e2' : (l.ok ? '#dcfce7' : '#f1f5f9')};color:${l.ok === false ? '#991b1b' : (l.ok ? '#166534' : '#334155')};">${l.ok === false ? '✘' : (l.ok ? '✔' : 'ℹ️')} ${mantEsc(l.txt)}</div>`
+    ).join('') + `</div>`;
+  m.querySelector('.inf-pie').innerHTML = `<button type="button" class="inf-btn-generar" onclick="cerrarModalAnularEnvio()">Cerrar</button>`;
 }
 
 async function anularEnvioConfirmar() {
@@ -14286,13 +14314,32 @@ async function anularEnvioConfirmar() {
     });
     // 2) archivos de Drive a la papelera (si falla, el envío se anula igual y se avisa)
     let avisoDrive = '';
-    if (aPapelera && idsDrive.length) {
+    const informeDrive = [];   // líneas del informe que se muestra al terminar
+    if (!aPapelera) {
+      informeDrive.push({ ok: null, txt: 'Los archivos de Google Drive se conservaron (casilla desmarcada).' });
+    } else if (!idsDrive.length) {
+      const compartidos = idsDe(r).filter(i => otros.has(i)).length;
+      avisoDrive = 'no se encontró ningún archivo de Drive para enviar a la papelera';
+      informeDrive.push({ ok: false, txt: compartidos
+        ? 'Los archivos de este envío también los usa otro envío, por eso no se tocaron.'
+        : 'Este envío no tiene enlaces a archivos de Drive guardados (envío antiguo o hecho de otra forma). Revise el archivo directamente en Drive.' });
+    } else {
       try {
         const rd = await gasDrive('papelera', { fileIds: idsDrive });
+        (rd.resultados || []).forEach(x => {
+          informeDrive.push({ ok: !!x.ok, txt: x.ok
+            ? `${x.nombre || x.id} — ${x.yaEstaba ? 'ya estaba en la papelera' : 'enviado a la papelera'}`
+            : `${x.nombre || x.id} — NO se pudo: ${x.error || 'error desconocido'}` });
+        });
         const fallos = (rd.resultados || []).filter(x => !x.ok);
-        if (fallos.length) avisoDrive = `${fallos.length} archivo(s) no se pudieron enviar a la papelera de Drive (${fallos.map(x => x.error).join('; ')})`;
+        if (fallos.length) avisoDrive = `${fallos.length} archivo(s) no se pudieron enviar a la papelera de Drive`;
+        if (!(rd.resultados || []).length) { avisoDrive = 'Drive no devolvió resultados'; informeDrive.push({ ok: false, txt: 'Drive no devolvió ningún resultado.' }); }
       } catch (eD) {
-        avisoDrive = 'Drive no procesó la papelera: ' + (eD.message || eD) + ' (¿actualizó el Apps Script?)';
+        const m = String(eD.message || eD);
+        avisoDrive = 'Drive no procesó la papelera';
+        informeDrive.push({ ok: false, txt: 'Error de Drive: ' + m });
+        if (/Acci[oó]n no v[aá]lida/i.test(m)) informeDrive.push({ ok: false, txt: 'Falta actualizar el Apps Script: pegue el RCA-DriveUploader.gs nuevo y publique «Nueva versión».' });
+        if (/solo para el administrador/i.test(m)) informeDrive.push({ ok: false, txt: 'El script no reconoce esta cuenta como administradora: su correo debe estar en ADMIN_EMAILS dentro del Apps Script.' });
       }
     }
     // 3) luego se elimina el registro del envío
@@ -14302,10 +14349,8 @@ async function anularEnvioConfirmar() {
     if (_entregasPorPeriodoCache.has(periodo)) _entregasPorPeriodoCache.set(periodo, _entregasPorPeriodoCache.get(periodo).filter(x => x.id !== d.id));
     const mapa = resumirEnviosPorArea(await obtenerEntregasDeMesReportado(periodo), periodo);
     llenadoMesCache.filas.forEach(f => { f.envio = mapa.get(f.area.toLowerCase().trim()) || ENVIO_VACIO; });
-    cerrarModalAnularEnvio();
     renderizarLlenadoMes();
-    if (avisoDrive) toast('✅ Envío anulado, pero: ' + avisoDrive, 'err');
-    else toast(aPapelera && idsDrive.length ? '✅ Envío anulado y archivos enviados a la papelera de Drive. El área puede volver a enviarlo.' : '✅ Envío anulado. El área puede volver a enviarlo.', 'ok');
+    _mostrarResultadoAnulacion(fila.area, informeDrive);
   } catch (e) {
     console.error(e);
     btn.disabled = false;
