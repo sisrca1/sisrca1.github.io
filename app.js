@@ -600,6 +600,7 @@ async function actualizarVisibilidadNav() {
   debeVerOperativas ? show('nb-envios') : hide('nb-envios');
   tieneAccesoPanel() ? show('nb-admin') : hide('nb-admin');   // Panel de control: admin o con permiso
   (esSupervisor() || tienePermisoAccion('actividad_ver')) ? show('nb-reportes') : hide('nb-reportes');
+  puedeVerLlenadoMes() ? show('nb-llenado') : hide('nb-llenado');
 
   return debeVerOperativas;
 }
@@ -1228,7 +1229,7 @@ function aplicarPermisosBotones() {
 const $       = id => document.getElementById(id);
 const show    = id => { const e=$(id); if(!e) return; e.style.display = ['nav-sesion','nav-guest','nav-right'].includes(id) ? 'flex' : 'block'; };
 const hide    = id => { const e=$(id); if(e) e.style.display='none'; };
-const hideAll = () => ['vista-login','vista-novedades','vista-envios','vista-exito','vista-admin','vista-reportes'].forEach(hide);
+const hideAll = () => ['vista-login','vista-novedades','vista-envios','vista-exito','vista-admin','vista-reportes','vista-llenado'].forEach(hide);
 
 let vistaActual = null;
 
@@ -1241,6 +1242,7 @@ function ir(v) {
   if (v==='vista-novedades') $('nb-novedades')?.classList.add('active');
   if (v==='vista-admin') $('nb-admin')?.classList.add('active');
   if (v==='vista-reportes') $('nb-reportes')?.classList.add('active');
+  if (v==='vista-llenado') $('nb-llenado')?.classList.add('active');
   if (v==='vista-envios') infActualizarTarjeta();
   vistaActual = v;
 }
@@ -1265,6 +1267,9 @@ function actualizarVistaActual() {
       break;
     case 'vista-reportes':
       cargarReportesActividad();
+      break;
+    case 'vista-llenado':
+      if ($('llm-periodo')?.value) analizarLlenadoMes($('llm-periodo').value);
       break;
     case 'vista-admin': {
       const tabActiva = document.querySelector('.admin-tab.active')?.dataset.tab;
@@ -1327,6 +1332,7 @@ function actualizarNav() {
     esAdmin() ? show('nb-envios') : hide('nb-envios');
     tieneAccesoPanel() ? show('nb-admin') : hide('nb-admin');
     (esSupervisor() || tienePermisoAccion('actividad_ver')) ? show('nb-reportes') : hide('nb-reportes');
+    puedeVerLlenadoMes() ? show('nb-llenado') : hide('nb-llenado');
   } else {
     hide('nav-sesion'); show('nav-guest'); hide('nb-admin');
   }
@@ -6175,6 +6181,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('nb-envios')?.addEventListener('click', () => usuario ? irEnvios() : ir('vista-login'));
   $('nb-admin')?.addEventListener('click', irAdmin);
   $('nb-reportes')?.addEventListener('click', () => { if (esSupervisor() || tienePermisoAccion('actividad_ver')) irReportes(); });
+  $('nb-llenado')?.addEventListener('click', () => abrirModalLlenadoMes());
   $('btn-enviar-otro')?.addEventListener('click', irEnvios);
   $('btn-enviar')?.addEventListener('click', enviarArchivo);
   $('btn-filtrar')?.addEventListener('click', aplicarFiltros);
@@ -14329,8 +14336,14 @@ window.abrirInformeVisorEnPestana = abrirInformeVisorEnPestana;
 
 function filtrarLlenadoMes(clave) { llenadoMesFiltro = clave; renderizarLlenadoMes(); }
 
+function puedeVerLlenadoMes() {
+  return !!(esAdmin() || tienePermisoAccion('resumen_exportar') || tienePermisoAccion('resumen_ver'));
+}
+
+/* Ahora abre una pantalla propia (vista-llenado), no una ventana emergente.
+   Se conserva el nombre de la función porque los botones existentes la llaman. */
 function abrirModalLlenadoMes() {
-  if (!(esAdmin() || tienePermisoAccion('resumen_exportar') || tienePermisoAccion('resumen_ver'))) {
+  if (!puedeVerLlenadoMes()) {
     toast('❌ No tiene permiso para ver esta información', 'err');
     return;
   }
@@ -14346,13 +14359,13 @@ function abrirModalLlenadoMes() {
   const sel = $('llm-periodo');
   sel.innerHTML = opciones.join('');
   sel.value = mesPasado;
-  $('modal-llenado-mes').style.display = 'flex';
+  ir('vista-llenado');
+  window.scrollTo(0, 0);
   analizarLlenadoMes(mesPasado);
 }
 
 function cerrarModalLlenadoMes() {
   llenadoMesToken++;                                   // cancela una lectura en curso
-  $('modal-llenado-mes').style.display = 'none';
 }
 
 async function exportarLlenadoMesExcel() {

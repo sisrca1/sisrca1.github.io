@@ -36,6 +36,7 @@
     <button class="nav-btn" id="nb-novedades" style="display:none">📋 Novedades</button>
     <button class="nav-btn" id="nb-envios" style="display:none">📤 Envíos</button>
     <button class="nav-btn" id="nb-reportes" style="display:none">📊 Reportes</button>
+    <button class="nav-btn" id="nb-llenado" style="display:none">📅 Áreas que llenaron</button>
     <button class="nav-btn nav-btn-admin" id="nb-admin" style="display:none">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       Panel de control
@@ -629,6 +630,32 @@
             </table>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════
+       VISTA: ÁREAS QUE LLENARON LA INFORMACIÓN (pantalla propia, no ventana emergente)
+  ═══════════════════════════════ -->
+  <div id="vista-llenado" class="vista" style="display:none">
+    <div class="page-hero">
+      <h1 class="page-hero-titulo">📅 Áreas que llenaron la información</h1>
+      <p class="page-hero-sub">Qué áreas completaron el mes, cuáles generaron su informe y cuáles faltan.</p>
+    </div>
+    <div class="page-body page-body-wide">
+      <div class="panel-white" style="padding:16px 20px;">
+        <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:6px;">
+          <div class="form-field" style="max-width:260px;margin-bottom:0;">
+            <label class="form-label">Mes</label>
+            <select id="llm-periodo" class="filtro-select" onchange="analizarLlenadoMes(this.value)"></select>
+          </div>
+          <button type="button" class="btn-acc btn-acc-green" id="btn-llm-excel" onclick="exportarLlenadoMesExcel()" disabled>📥 Descargar Excel</button>
+        </div>
+        <div id="llm-resumen" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px;"></div>
+        <div id="llm-lista" style="max-height:68vh;overflow:auto;border:1px solid var(--border);border-radius:10px;"></div>
+        <p style="font-size:11px;color:var(--txt3);margin:10px 0 0;">
+          El envío se toma del mes reportado elegido (el envío hecho en el mes siguiente). Un día cuenta como lleno cuando todos los efectivos del área tienen código ese día. El sistema no registra quién llenó cada casilla: los días rellenados por el administrador también cuentan.
+        </p>
       </div>
     </div>
   </div>
@@ -1841,7 +1868,7 @@
   </div>
 </div>
 
-<!-- ═══ MODAL: áreas que llenaron la información de un mes ═══ -->
+<!-- Estilos de la pantalla «Áreas que llenaron la información» (y de otras tablas del sistema) -->
 <style>
 .llm-chip{border:1px solid var(--border);background:var(--bg);color:var(--txt);border-radius:20px;padding:6px 12px;font-size:12px;cursor:pointer;font-family:inherit;}
 .llm-chip b{color:var(--c);font-size:13px;}
@@ -1856,32 +1883,6 @@
 /* X (Ausencia): rojo suave */
 .cod-x{background:#fee2e2;color:#b91c1c !important;font-weight:700;}
 </style>
-<div id="modal-llenado-mes" class="modal-overlay" style="display:none">
-  <div class="modal-card" style="max-width:1250px;">
-    <div class="modal-header">
-      <div>
-        <div class="modal-titulo">📅 Áreas que llenaron la información</div>
-        <div class="modal-sub">Qué áreas completaron el mes, cuáles generaron su informe y cuáles faltan</div>
-      </div>
-      <button class="modal-cerrar" onclick="cerrarModalLlenadoMes()">✕</button>
-    </div>
-    <div class="modal-body">
-      <div class="form-field" style="max-width:260px;">
-        <label class="form-label">Mes</label>
-        <select id="llm-periodo" class="filtro-select" onchange="analizarLlenadoMes(this.value)"></select>
-      </div>
-      <div id="llm-resumen" style="display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px;"></div>
-      <div id="llm-lista" style="max-height:48vh;overflow:auto;border:1px solid var(--border);border-radius:10px;"></div>
-      <p style="font-size:11px;color:var(--txt3);margin:10px 0 0;">
-        El envío se toma del mes reportado elegido (el envío hecho en el mes siguiente). Un día cuenta como lleno cuando todos los efectivos del área tienen código ese día. El sistema no registra quién llenó cada casilla: los días rellenados por el administrador también cuentan.
-      </p>
-    </div>
-    <div class="inf-pie">
-      <button type="button" class="inf-btn-cancelar" onclick="cerrarModalLlenadoMes()">Cerrar</button>
-      <button type="button" class="inf-btn-generar" id="btn-llm-excel" onclick="exportarLlenadoMesExcel()" disabled>📥 Descargar Excel</button>
-    </div>
-  </div>
-</div>
 
 
 <!-- ═══ MODAL: visor del informe generado (solo administrador y supervisor) ═══ -->
@@ -2576,6 +2577,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261214k"></script>
+<script type="module" src="app.js?v=20261214l"></script>
 </body>
 </html>
