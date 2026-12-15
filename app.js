@@ -14093,6 +14093,7 @@ async function analizarLlenadoMes(periodo) {
   $('llm-resumen').innerHTML = '';
   llenadoMesCache = null;
   lista.innerHTML = '<p class="td-vacio">Leyendo áreas...</p>';
+  _ajustarAlturaLlenadoSoon();
   try {
     const puedeVerContacto = esAdmin() || tienePermisoAccion('accesos_ver');
     const [areasCatalogo, contactos] = await Promise.all([
@@ -14143,6 +14144,10 @@ async function analizarLlenadoMes(periodo) {
 }
 
 function renderizarLlenadoMes() {
+  try { return _renderizarLlenadoMes(); } finally { _ajustarAlturaLlenadoSoon(); }
+}
+
+function _renderizarLlenadoMes() {
   if (!llenadoMesCache) return;
   const { filas, puedeVerContacto, enviosAviso } = llenadoMesCache;
   const hayEnvios = filas.some(f => f.envio);
@@ -14156,13 +14161,13 @@ function renderizarLlenadoMes() {
     chip('todas', 'Todas las áreas', filas.length, '#64748b') +
     Object.entries(ESTADOS_LLENADO).map(([k, e]) => chip(k, `${e.icono} ${e.etiqueta}`, conteo[k], e.color)).join('') +
     (hayEnvios ? chip('sinenvio', '📤 SIN ENVÍO', filas.filter(f => f.envio && !f.envio.enviado).length, '#7c3aed') : '') +
-    (hayEnvios ? chip('multi', '🔁 CON 2 O MÁS ENVÍOS', filas.filter(f => f.envio && f.envio.cantidad >= 2).length, '#d97706') : '') +
+    ((hayEnvios && esAdmin()) ? chip('multi', '🔁 CON 2 O MÁS ENVÍOS', filas.filter(f => f.envio && f.envio.cantidad >= 2).length, '#d97706') : '') +
     (errores ? `<span class="llm-aviso">⚠️ ${errores} área(s) no se pudieron leer y cuentan como sin información</span>` : '') +
     (enviosAviso ? `<span class="llm-aviso">⚠️ ${enviosAviso}</span>` : '');
 
   let visibles = llenadoMesFiltro === 'todas' ? filas
     : (llenadoMesFiltro === 'sinenvio' ? filas.filter(f => f.envio && !f.envio.enviado)
-    : (llenadoMesFiltro === 'multi' ? filas.filter(f => f.envio && f.envio.cantidad >= 2)
+    : (llenadoMesFiltro === 'multi' && esAdmin() ? filas.filter(f => f.envio && f.envio.cantidad >= 2)
     : filas.filter(f => f.estado === llenadoMesFiltro)));
   // Búsqueda por nombre del área o de quien envió (sin importar mayúsculas ni tildes)
   const textoBusq = _normBusquedaLlenado(llenadoMesBusqueda);
@@ -14210,7 +14215,9 @@ function celdasEnvioLlenado(e, idx) {
     : `<span class="llm-badge" style="color:${colorE};background:${colorE}22">${textoE}</span>`;
   const btnAnular = (esAdmin() && idx !== undefined)
     ? `<br><button type="button" class="llm-anular" title="Anular un envío de esta área para que lo corrija" onclick="anularEnvioDialogo(${idx})">🚫 Anular</button>` : '';
-  return `<td>${badgeE}${e.cantidad > 1 ? `<br><span class="llm-badge" style="color:#b45309;background:#fef3c7;border:1px solid #fcd34d;margin-top:4px;">🔁 ${e.cantidad} envíos</span>` : ''}${btnAnular}</td>
+  return `<td>${badgeE}${e.cantidad > 1 ? (esAdmin()
+      ? `<br><span class="llm-badge" style="color:#b45309;background:#fef3c7;border:1px solid #fcd34d;margin-top:4px;">🔁 ${e.cantidad} envíos</span>`
+      : `<br><small style="color:var(--txt3)">${e.cantidad} envíos</small>`) : ''}${btnAnular}</td>
     <td>${mantEsc(e.nombre) || '—'}<br><small style="color:var(--txt3)">${mantEsc(e.email)}</small></td>
     <td style="white-space:nowrap">${mantEsc(e.fecha)}<br><small style="color:var(--txt3)">${mantEsc(e.hora)}</small></td>`;
 }
@@ -14495,6 +14502,17 @@ window.descargarInformeVisor = descargarInformeVisor;
 window.abrirInformeVisorEnPestana = abrirInformeVisorEnPestana;
 
 function filtrarLlenadoMes(clave) { llenadoMesFiltro = clave; renderizarLlenadoMes(); }
+
+/* La tabla llega hasta el borde inferior de la ventana (con su propio desplazamiento) */
+function ajustarAlturaLlenado() {
+  const el = $('llm-lista');
+  if (!el || !el.offsetParent) return;                 // pestaña oculta
+  const top = el.getBoundingClientRect().top;
+  const h = Math.max(240, Math.floor(window.innerHeight - top - 40));   // 40 px: relleno del panel + margen
+  el.style.maxHeight = h + 'px';
+}
+const _ajustarAlturaLlenadoSoon = () => requestAnimationFrame(ajustarAlturaLlenado);
+window.addEventListener('resize', _ajustarAlturaLlenadoSoon);
 
 let llenadoMesBusqueda = '';
 const _normBusquedaLlenado = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
