@@ -1886,6 +1886,13 @@
 
 <!-- ═══ MODAL: visor del informe generado (solo administrador y supervisor) ═══ -->
 <style>
+.sb-wrap{position:relative;width:100%;}
+.sb-input{width:100%;box-sizing:border-box;}
+.sb-lista{display:none;position:absolute;left:0;right:0;top:calc(100% + 4px);max-height:300px;overflow:auto;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 28px rgba(15,23,42,.18);z-index:400;}
+.sb-item{padding:8px 12px;cursor:pointer;font-size:13px;text-align:left;}
+.sb-item:hover,.sb-item.act{background:var(--blue-l);}
+.sb-item.sel{font-weight:700;color:var(--blue);}
+.sb-vacio{padding:10px 12px;color:var(--txt3);font-size:12px;}
 .llm-anular{margin-top:5px;padding:2px 8px;font-size:10.5px;font-weight:700;font-family:inherit;color:#b91c1c;background:#fee2e2;border:1px solid #fecaca;border-radius:6px;cursor:pointer;}
 .llm-anular:hover{background:#fecaca;}
 </style>
@@ -2609,6 +2616,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261214t"></script>
+<script type="module" src="app.js?v=20261215u"></script>
 </body>
 </html>

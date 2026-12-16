@@ -14370,6 +14370,82 @@ window.anularEnvioDialogo = anularEnvioDialogo;
 window.cerrarModalAnularEnvio = cerrarModalAnularEnvio;
 window.anularEnvioConfirmar = anularEnvioConfirmar;
 
+/* ── Listas desplegables con cuadro de búsqueda ──
+   Convierte un <select> en un cuadro donde se escribe para filtrar. El <select> original
+   queda oculto y sigue siendo la fuente del valor, así el resto del código no cambia. */
+function hacerSelectBuscable(sel) {
+  if (!sel || sel._buscable) return;
+  sel._buscable = true;
+  const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const esFija = o => o.value === '' || /^(\p{Extended_Pictographic}️?\s*)?(todas?|todos?)\b/iu.test(o.text.trim());
+
+  const wrap = document.createElement('div'); wrap.className = 'sb-wrap';
+  const input = document.createElement('input');
+  input.type = 'text'; input.autocomplete = 'off'; input.spellcheck = false;
+  input.className = (sel.className || '') + ' sb-input'; input.placeholder = '🔍 Escriba para buscar…';
+  const lista = document.createElement('div'); lista.className = 'sb-lista';
+  sel.parentNode.insertBefore(wrap, sel);
+  wrap.appendChild(input); wrap.appendChild(lista); wrap.appendChild(sel);
+  sel.style.display = 'none';
+
+  let activo = -1, items = [], abierta = false;
+  const textoSel = () => (sel.selectedIndex >= 0 && sel.options[sel.selectedIndex]) ? sel.options[sel.selectedIndex].text : '';
+  const refrescarTexto = () => { if (!abierta) input.value = textoSel(); };
+
+  function pintar() {
+    const q = norm(input._consulta || '');
+    const palabras = q.split(' ').filter(Boolean);
+    items = [...sel.options].filter(o => !o.disabled || o.value === '').filter(o =>
+      !palabras.length || esFija(o) || palabras.every(p => norm(o.text).includes(p)));
+    const fijas = items.filter(esFija), resto = items.filter(o => !esFija(o));
+    items = [...fijas, ...resto];
+    lista.innerHTML = items.length
+      ? items.map((o, i) => `<div class="sb-item${o.index === sel.selectedIndex ? ' sel' : ''}" data-i="${i}">${mantEsc(o.text)}</div>`).join('')
+      : '<div class="sb-vacio">Ninguna coincidencia</div>';
+    activo = items.findIndex(o => o.index === sel.selectedIndex && !palabras.length);
+    if (activo < 0 && resto.length && palabras.length) activo = fijas.length;
+    marcar(true);
+  }
+  function marcar(scroll) {
+    lista.querySelectorAll('.sb-item').forEach((el, i) => el.classList.toggle('act', i === activo));
+    if (scroll) { const el = lista.querySelector('.sb-item.act'); if (el) el.scrollIntoView({ block: 'nearest' }); }
+  }
+  function abrir() { abierta = true; lista.style.display = 'block'; pintar(); }
+  function cerrar() { abierta = false; lista.style.display = 'none'; input._consulta = ''; input.value = textoSel(); }
+  function elegir(i) {
+    const o = items[i]; if (!o) return;
+    sel.value = o.value;
+    cerrar();
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  input.addEventListener('focus', () => { input._consulta = ''; abrir(); input.select(); });
+  input.addEventListener('input', () => { input._consulta = input.value; if (!abierta) abrir(); else pintar(); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (!abierta) abrir(); activo = Math.min(items.length - 1, activo + 1); marcar(true); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); activo = Math.max(0, activo - 1); marcar(true); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (abierta && activo >= 0) elegir(activo); }
+    else if (e.key === 'Escape') { cerrar(); input.blur(); }
+  });
+  input.addEventListener('blur', () => setTimeout(() => { if (abierta) cerrar(); }, 120));
+  lista.addEventListener('mousedown', e => {
+    const el = e.target.closest('.sb-item'); if (!el) return;
+    e.preventDefault(); elegir(Number(el.dataset.i)); input.blur();
+  });
+  // El código de la aplicación llena y cambia el <select>: se refleja en el cuadro
+  new MutationObserver(refrescarTexto).observe(sel, { childList: true, subtree: true, attributes: true });
+  sel.addEventListener('change', refrescarTexto);
+  input.addEventListener('mouseenter', refrescarTexto);
+  refrescarTexto();
+}
+
+function iniciarSelectoresBuscables() {
+  ['desbloqueo-directo-area', 'prorroga-area', 'reponer-intentos-area', 'filtro-area', 'audit-area']
+    .forEach(id => { try { hacerSelectBuscable(document.getElementById(id)); } catch (e) { console.warn('Selector buscable:', id, e); } });
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciarSelectoresBuscables);
+else iniciarSelectoresBuscables();
+
 /* ── Ver el informe generado en una ventana emergente (solo administrador y supervisor) ──
    El PDF no se guarda como archivo: se reconstruye con los datos y las firmas que quedaron
    al cerrar el mes. No cambia el estado, no gasta intentos y no escribe nada. */
