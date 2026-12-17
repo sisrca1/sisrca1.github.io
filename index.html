@@ -1419,6 +1419,23 @@
 
       <!-- TAB: Configuración del cierre mensual -->
       <div id="admin-tab-config" class="admin-tab-content" style="display:none">
+        <div class="panel-white" style="padding:20px;margin-bottom:16px;" data-permiso="__solo_admin__">
+          <div class="sec-titulo">📦 Archivos RAR / ZIP en Google Drive</div>
+          <p style="color:var(--txt2);margin-bottom:12px;font-size:12px;">
+            Identifica en qué carpetas de Drive (mes y área) hay archivos <strong>.rar, .zip o .7z</strong>. Solo consulta: no mueve ni borra nada.
+            Revisa un mes a la vez para no pasar el límite de tiempo de Drive; con «Todos los meses» los recorre uno tras otro.
+          </p>
+          <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
+            <div class="form-field" style="min-width:220px;margin-bottom:0;">
+              <label class="form-label">Mes</label>
+              <select id="cz-mes" class="filtro-select"><option value="">Cargando…</option></select>
+            </div>
+            <button type="button" class="btn-acc btn-acc-blue" id="cz-buscar" onclick="buscarComprimidosDrive()">📦 Buscar RAR/ZIP</button>
+            <button type="button" class="btn-acc btn-acc-green" id="cz-excel" onclick="exportarComprimidosExcel()" disabled>📥 Descargar Excel</button>
+          </div>
+          <div id="cz-estado" style="font-size:12px;color:var(--txt3);margin:10px 0 0;min-height:16px;"></div>
+          <div id="cz-lista" style="margin-top:10px;max-height:60vh;overflow:auto;"></div>
+        </div>
         <div class="panel-white" style="padding:20px;">
           <div class="sec-titulo">⚙️ Cierre mensual — plazo del informe</div>
           <p style="color:var(--txt2);margin-bottom:18px;font-size:12px;">
@@ -2616,6 +2633,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261215u"></script>
+<script type="module" src="app.js?v=20261217v"></script>
 </body>
 </html>

@@ -6200,7 +6200,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (tabName === 'resumen') { poblarSelectoresResumen(); cargarResumenGeneral(); poblarSelectoresResumen('resumen-efectivo'); }
       if (tabName === 'importar') { cargarDirectorioPersonal(); poblarSelectoresBackupManual(); }
       if (tabName === 'areas') cargarAreasPanel();
-      if (tabName === 'config') cargarConfigPanel();
+      if (tabName === 'config') { cargarConfigPanel(); iniciarComprimidos(); }
       if (tabName === 'llenado') iniciarLlenadoMes();
       aplicarPermisosBotones();
     });
@@ -14369,6 +14369,107 @@ async function anularEnvioConfirmar() {
 window.anularEnvioDialogo = anularEnvioDialogo;
 window.cerrarModalAnularEnvio = cerrarModalAnularEnvio;
 window.anularEnvioConfirmar = anularEnvioConfirmar;
+
+/* ── Identificar carpetas de Drive con archivos RAR / ZIP / 7Z (solo administrador, solo consulta) ── */
+let _czMeses = null, _czResultados = [], _czBuscando = false;
+
+async function iniciarComprimidos() {
+  const sel = $('cz-mes');
+  if (!esAdmin() || !sel || _czMeses) return;
+  try {
+    const r = await gasDrive('comprimidos', { paso: 'meses' });
+    _czMeses = r.meses || [];
+    sel.innerHTML = '<option value="__todos__">Todos los meses</option>' +
+      _czMeses.map(m => `<option value="${mantEsc(m.id)}">${mantEsc(m.nombre)}</option>`).join('');
+  } catch (e) {
+    sel.innerHTML = '<option value="">(sin datos)</option>';
+    $('cz-estado').textContent = 'No se pudo leer Drive: ' + (e.message || e) + ' — ¿actualizó el Apps Script con el RCA-DriveUploader.gs nuevo?';
+  }
+}
+
+function _czPintar() {
+  const lista = $('cz-lista');
+  const hallados = _czResultados;
+  if (!hallados.length) { lista.innerHTML = ''; return; }
+  const carpetas = new Set(hallados.map(h => h.mes + '|' + h.area));
+  const kb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  lista.innerHTML =
+    `<div style="font-size:13px;margin-bottom:8px;"><b>${hallados.length}</b> archivo(s) comprimido(s) en <b>${carpetas.size}</b> carpeta(s).</div>` +
+    `<table class="llm-tabla"><thead><tr><th>Mes</th><th>Área (carpeta)</th><th>Archivo</th><th>Tamaño</th><th>Fecha</th><th>Abrir</th></tr></thead><tbody>` +
+    hallados.map(h => `<tr><td>${mantEsc(h.mes)}</td><td>${mantEsc(h.area)}</td><td>${mantEsc(h.nombre)}</td><td>${kb(h.tamano)}</td>` +
+      `<td>${mantEsc(new Date(h.fecha).toLocaleDateString('es-EC'))}</td><td><a href="${mantEsc(h.url)}" target="_blank" rel="noopener">Abrir en Drive</a></td></tr>`).join('') +
+    `</tbody></table>`;
+}
+
+async function buscarComprimidosDrive() {
+  if (!esAdmin()) { toast('❌ Solo el administrador', 'err'); return; }
+  if (_czBuscando) return;
+  const sel = $('cz-mes'); const estado = $('cz-estado');
+  if (!_czMeses) { await iniciarComprimidos(); if (!_czMeses) return; }
+  const elegido = sel.value;
+  const meses = elegido === '__todos__' ? _czMeses : _czMeses.filter(m => m.id === elegido);
+  if (!meses.length) { toast('Elija un mes', 'err'); return; }
+  _czBuscando = true; _czResultados = [];
+  $('cz-buscar').disabled = true; $('cz-excel').disabled = true; $('cz-lista').innerHTML = '';
+  try {
+    for (let mi = 0; mi < meses.length; mi++) {
+      const m = meses[mi];
+      let desde = 0;
+      while (desde !== null) {
+        estado.textContent = `Revisando ${m.nombre} (${mi + 1} de ${meses.length})… carpetas revisadas: ${desde}`;
+        const r = await gasDrive('comprimidos', { paso: 'buscar', mesId: m.id, desde });
+        (r.hallados || []).forEach(h => _czResultados.push({ ...h, mes: r.mes || m.nombre }));
+        desde = (r.siguiente === null || r.siguiente === undefined) ? null : r.siguiente;
+        _czPintar();
+      }
+    }
+    estado.textContent = _czResultados.length
+      ? `Listo. Se encontraron ${_czResultados.length} archivo(s) comprimido(s).`
+      : 'Listo. No se encontró ningún archivo RAR, ZIP o 7Z en lo revisado.';
+    $('cz-excel').disabled = !_czResultados.length;
+  } catch (e) {
+    console.error(e);
+    estado.textContent = '❌ Se interrumpió la búsqueda: ' + (e.message || e) + (_czResultados.length ? ' (se muestran los hallazgos hasta ese momento)' : '');
+    $('cz-excel').disabled = !_czResultados.length;
+  } finally {
+    _czBuscando = false; $('cz-buscar').disabled = false;
+  }
+}
+
+async function exportarComprimidosExcel() {
+  if (!_czResultados.length) return;
+  try {
+    if (!window.ExcelJS) {
+      await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';
+        s.onload = res; s.onerror = rej; document.head.appendChild(s);
+      });
+    }
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('RAR-ZIP en Drive');
+    ws.columns = [
+      { header: 'MES', key: 'mes', width: 18 }, { header: 'ÁREA (CARPETA)', key: 'area', width: 38 },
+      { header: 'ARCHIVO', key: 'nombre', width: 46 }, { header: 'TAMAÑO (KB)', key: 'kb', width: 13 },
+      { header: 'FECHA', key: 'fecha', width: 14 }, { header: 'ENLACE', key: 'url', width: 50 }
+    ];
+    _czResultados.forEach(h => ws.addRow({ mes: h.mes, area: h.area, nombre: h.nombre, kb: Math.round(h.tamano / 1024),
+      fecha: new Date(h.fecha).toLocaleDateString('es-EC'), url: { text: 'Abrir en Drive', hyperlink: h.url } }));
+    const cab = ws.getRow(1);
+    cab.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cab.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3864' } };
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 6 } };
+    const buffer = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'RAR_ZIP_en_Drive.xlsx';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (e) { console.error(e); toast('No se pudo generar el Excel', 'err'); }
+}
+window.buscarComprimidosDrive = buscarComprimidosDrive;
+window.exportarComprimidosExcel = exportarComprimidosExcel;
 
 /* ── Listas desplegables con cuadro de búsqueda ──
    Convierte un <select> en un cuadro donde se escribe para filtrar. El <select> original
