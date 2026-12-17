@@ -14484,13 +14484,33 @@ async function quitarAreaRar(area) {
 window.autorizarAreaRar = autorizarAreaRar;
 window.quitarAreaRar = quitarAreaRar;
 
+/* Carpetas «MES AÑO»: se ordenan por fecha real (más reciente primero); las que no son
+   un mes (p. ej. COMPROBANTES) van al final y no entran en «Últimos 4 meses». */
+const _CZ_MESES_ES = ['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
+function _czClaveMes(nombre) {
+  const n = String(nombre || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+  const mi = _CZ_MESES_ES.findIndex(m => n.includes(m));
+  const ya = n.match(/(20\d\d)/);
+  return (mi >= 0 && ya) ? (parseInt(ya[1], 10) * 12 + mi) : null;
+}
+function _czOrdenarMeses(lista) {
+  const con = lista.map(m => ({ m, k: _czClaveMes(m.nombre) }));
+  const meses = con.filter(x => x.k !== null).sort((a, b) => b.k - a.k).map(x => x.m);
+  const otros = con.filter(x => x.k === null).map(x => x.m);
+  return meses.concat(otros);
+}
+function _czUltimosMeses(n) {
+  const meses = _czMeses.filter(m => _czClaveMes(m.nombre) !== null);
+  return (meses.length ? meses : _czMeses.filter(m => m.nombre !== 'COMPROBANTES')).slice(0, n);
+}
+
 async function iniciarComprimidos() {
   const sel = $('cz-mes');
   if (!esAdmin() || !sel || _czMeses) return;
   try {
     const r = await gasDrive('comprimidos', { paso: 'meses' });
-    _czMeses = r.meses || [];
-    sel.innerHTML = '<option value="__todos__">Todos los meses</option>' +
+    _czMeses = _czOrdenarMeses(r.meses || []);
+    sel.innerHTML = '<option value="__todos__">Últimos 4 meses</option>' +
       _czMeses.map(m => `<option value="${mantEsc(m.id)}">${mantEsc(m.nombre)}</option>`).join('');
   } catch (e) {
     sel.innerHTML = '<option value="">(sin datos)</option>';
@@ -14518,7 +14538,7 @@ async function buscarComprimidosDrive() {
   const sel = $('cz-mes'); const estado = $('cz-estado');
   if (!_czMeses) { await iniciarComprimidos(); if (!_czMeses) return; }
   const elegido = sel.value;
-  const meses = elegido === '__todos__' ? _czMeses : _czMeses.filter(m => m.id === elegido);
+  const meses = elegido === '__todos__' ? _czUltimosMeses(4) :_czMeses.filter(m => m.id === elegido);
   if (!meses.length) { toast('Elija un mes', 'err'); return; }
   _czBuscando = true; _czResultados = [];
   $('cz-buscar').disabled = true; $('cz-excel').disabled = true; $('cz-lista').innerHTML = '';
