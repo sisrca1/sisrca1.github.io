@@ -10018,6 +10018,34 @@ function toggleCambioLoteCorreccion() {
   if (wrap) wrap.style.display = esCorreccion ? 'none' : 'flex';
 }
 
+/* Dónde figura cada código en las tablas de Novedades del mes (solo áreas con el mes abierto).
+   Devuelve Map código normalizado → [áreas]. Las áreas con el mes cerrado quedan fuera y se
+   listan en mapa.cerrados. Solo lectura. */
+async function ubicarAgentesEnMes(codigos, periodo) {
+  const buscados = new Set((codigos || []).map(_normCodigoAgente).filter(Boolean));
+  const mapa = new Map();
+  mapa.cerrados = [];
+  const areas = Array.from(new Set(await obtenerAreasNovedades()));
+  const lote = 25;
+  for (let i = 0; i < areas.length; i += lote) {
+    await Promise.all(areas.slice(i, i + lote).map(async area => {
+      try {
+        const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', area, periodo, 'datos'));
+        if (!snap.exists()) return;
+        const d = snap.data();
+        (d.agentes || []).forEach(a => {
+          const c = _normCodigoAgente(a.codigo);
+          if (!buscados.has(c)) return;
+          if (d.estado === 'cerrado') { mapa.cerrados.push({ codigo: a.codigo, area }); return; }
+          if (!mapa.has(c)) mapa.set(c, []);
+          mapa.get(c).push(area);
+        });
+      } catch (e) { console.warn('No se pudo leer', area, e); }
+    }));
+  }
+  return mapa;
+}
+
 async function aplicarCambioAreaLote() {
   if (!esAdmin()) { toast('❌ Esta función es exclusiva del administrador', 'err'); return; }
   const nuevaArea = $('personal-cambio-lote-area').value;
@@ -10064,7 +10092,7 @@ async function aplicarCambioAreaLote() {
 
   if (!(await confirmarAccion(
     avisoCerrados + (esCorreccion
-      ? `¿Corregir el área de ${idsPermitidos.length} agente(s) a "${nuevaArea}"?\n\nNo es un traslado: el mes completo de Novedades pasará a la nueva área, sin partir días.`
+      ? `¿Corregir el área de ${idsPermitidos.length} agente(s) a "${nuevaArea}"?\n\nNo es un traslado: en Novedades de ${periodo}, cada agente se busca en la tabla donde figura hoy y pasa COMPLETO a la nueva área, con sus novedades ya registradas. Desaparece de la tabla equivocada. Solo afecta a este mes; los meses anteriores no se tocan.`
       : `¿Cambiar el área de ${idsPermitidos.length} agente(s) a "${nuevaArea}"?\n\nEn Novedades de este mes, los días antes del ${diaCorte} quedan en su área anterior y desde el ${diaCorte} pasan a la nueva área.`),
     esCorreccion ? 'Corregir área en lote' : 'Cambiar área en lote'
   ))) return;
@@ -10087,12 +10115,30 @@ async function aplicarCambioAreaLote() {
     }
 
     // Partir en Novedades del mes en curso a quienes realmente cambiaron de área
-    const cambiosNovedades = seleccionInfo
-      .filter(p => sanitizarNombreArea(p.area || '') !== areaNuevaSanitizada)
-      .map(p => ({
-        codigo: p.codigo, grado: p.grado, apellidos: p.apellidos, nombres: p.nombres,
-        areaAnterior: p.area, areaNueva: areaNuevaSanitizada
-      }));
+    let cambiosNovedades;
+    let corregidosYaEnArea = 0;
+    if (esCorreccion) {
+      /* Corrección: el origen real es donde el agente FIGURA este mes en Novedades, no el
+         área que tenía Personal. Así también se corrige a quien ya tiene el área nueva en
+         Personal (cambiada antes por Excel o por edición) pero sigue en la tabla vieja. */
+      const ubic = await ubicarAgentesEnMes(seleccionInfo.map(p => p.codigo), periodo);
+      cambiosNovedades = [];
+      seleccionInfo.forEach(p => {
+        const donde = (ubic.get(_normCodigoAgente(p.codigo)) || []).filter(a => a !== areaNuevaSanitizada);
+        if (sanitizarNombreArea(p.area || '') === areaNuevaSanitizada && donde.length) corregidosYaEnArea++;
+        donde.forEach(a => cambiosNovedades.push({
+          codigo: p.codigo, grado: p.grado, apellidos: p.apellidos, nombres: p.nombres,
+          areaAnterior: a, areaNueva: areaNuevaSanitizada
+        }));
+      });
+    } else {
+      cambiosNovedades = seleccionInfo
+        .filter(p => sanitizarNombreArea(p.area || '') !== areaNuevaSanitizada)
+        .map(p => ({
+          codigo: p.codigo, grado: p.grado, apellidos: p.apellidos, nombres: p.nombres,
+          areaAnterior: p.area, areaNueva: areaNuevaSanitizada
+        }));
+    }
     let resultadoCorte = { procesados: 0 };
     try {
       resultadoCorte = await aplicarCortesDeArea(cambiosNovedades, diaCorte, periodo);
@@ -10112,7 +10158,9 @@ async function aplicarCambioAreaLote() {
 
     toast(
       esCorreccion
-        ? `✅ ${ids.length} agentes corregidos a "${areaNuevaSanitizada}" · mes ${periodo} completo movido en Novedades`
+        ? (resultadoCorte.procesados
+            ? `✅ ${ids.length} agentes corregidos a "${areaNuevaSanitizada}" · ${resultadoCorte.procesados} movido(s) en Novedades de ${periodo} con sus novedades${corregidosYaEnArea ? ` (${corregidosYaEnArea} ya tenían el área nueva en Personal pero seguían en la tabla anterior)` : ''}`
+            : `✅ Área corregida en Personal. En Novedades de ${periodo} no había nada que mover: ya figuran en "${areaNuevaSanitizada}" o en ninguna tabla abierta`)
         : `✅ ${ids.length} agentes actualizados a "${areaNuevaSanitizada}" · ${resultadoCorte.procesados} partidos en Novedades desde el día ${diaCorte}`,
       'ok'
     );
@@ -10316,6 +10364,7 @@ async function aplicarCortesDeArea(cambios, diaCorte, periodo) {
     const buscado = _normCodigoAgente(c.codigo);
     const nombreCompleto = `${c.apellidos || ''} ${c.nombres || ''}`.trim() || c.nombre || '';
     let diasTrasladados = {};
+    let obsTrasladadas = '';
 
     if (c.origen && docsPorArea.has(c.origen)) {
       const entradaOrigen = docsPorArea.get(c.origen);
@@ -10335,6 +10384,7 @@ async function aplicarCortesDeArea(cambios, diaCorte, periodo) {
           // Si el corte es posterior al día 1 el agente SÍ estuvo en esa área
           // esos días — aunque estén en blanco (presencia normal) — así que su
           // ficha se conserva para que siga contando en el EFECTIVO y en el reporte.
+          obsTrasladadas = ag.observaciones || '';
           entradaOrigen.agentes.splice(idx, 1);
         } else {
           entradaOrigen.agentes[idx] = {
@@ -10372,7 +10422,7 @@ async function aplicarCortesDeArea(cambios, diaCorte, periodo) {
         grado: c.grado || '',
         apellidosNombres: nombreCompleto,
         novedadesPorDia: diasTrasladados,
-        observaciones: ''
+        observaciones: obsTrasladadas
       });
     }
   }
