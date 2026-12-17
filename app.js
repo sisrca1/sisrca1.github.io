@@ -10092,7 +10092,7 @@ async function aplicarCambioAreaLote() {
 
   if (!(await confirmarAccion(
     avisoCerrados + (esCorreccion
-      ? `¿Corregir el área de ${idsPermitidos.length} agente(s) a "${nuevaArea}"?\n\nNo es un traslado: en Novedades de ${periodo}, cada agente se busca en la tabla donde figura hoy y pasa COMPLETO a la nueva área, con sus novedades ya registradas. Desaparece de la tabla equivocada. Solo afecta a este mes; los meses anteriores no se tocan.`
+      ? `¿Corregir el área de ${idsPermitidos.length} agente(s) a "${nuevaArea}"?\n\nNo es un traslado: en Novedades de ${periodo}, cada agente se busca en la tabla donde figura hoy y pasa COMPLETO a la nueva área, con sus novedades ya registradas. Desaparece de la tabla equivocada. Si no figura en ninguna tabla del mes (y no está de baja), se agrega a la nueva con novedades en blanco. Solo afecta a este mes; los meses anteriores no se tocan.`
       : `¿Cambiar el área de ${idsPermitidos.length} agente(s) a "${nuevaArea}"?\n\nEn Novedades de este mes, los días antes del ${diaCorte} quedan en su área anterior y desde el ${diaCorte} pasan a la nueva área.`),
     esCorreccion ? 'Corregir área en lote' : 'Cambiar área en lote'
   ))) return;
@@ -10117,14 +10117,28 @@ async function aplicarCambioAreaLote() {
     // Partir en Novedades del mes en curso a quienes realmente cambiaron de área
     let cambiosNovedades;
     let corregidosYaEnArea = 0;
+    let agregadosSinTabla = 0;
     if (esCorreccion) {
       /* Corrección: el origen real es donde el agente FIGURA este mes en Novedades, no el
          área que tenía Personal. Así también se corrige a quien ya tiene el área nueva en
          Personal (cambiada antes por Excel o por edición) pero sigue en la tabla vieja. */
       const ubic = await ubicarAgentesEnMes(seleccionInfo.map(p => p.codigo), periodo);
+      const bajasCorr = await codigosDeBajaSet();
+      const cerradosSet = new Set(ubic.cerrados.map(x => _normCodigoAgente(x.codigo)));
       cambiosNovedades = [];
       seleccionInfo.forEach(p => {
-        const donde = (ubic.get(_normCodigoAgente(p.codigo)) || []).filter(a => a !== areaNuevaSanitizada);
+        const cNorm = _normCodigoAgente(p.codigo);
+        const todas = ubic.get(cNorm) || [];
+        const donde = todas.filter(a => a !== areaNuevaSanitizada);
+        /* No figura en NINGUNA tabla del mes (ni abierta ni cerrada) y no está de baja:
+           se agrega a la tabla del área nueva con las novedades en blanco. */
+        if (!todas.length && !cerradosSet.has(cNorm) && !bajasCorr.has(cNorm)) {
+          agregadosSinTabla++;
+          cambiosNovedades.push({
+            codigo: p.codigo, grado: p.grado, apellidos: p.apellidos, nombres: p.nombres,
+            areaAnterior: '', areaNueva: areaNuevaSanitizada
+          });
+        }
         if (sanitizarNombreArea(p.area || '') === areaNuevaSanitizada && donde.length) corregidosYaEnArea++;
         donde.forEach(a => cambiosNovedades.push({
           codigo: p.codigo, grado: p.grado, apellidos: p.apellidos, nombres: p.nombres,
@@ -10159,7 +10173,7 @@ async function aplicarCambioAreaLote() {
     toast(
       esCorreccion
         ? (resultadoCorte.procesados
-            ? `✅ ${ids.length} agentes corregidos a "${areaNuevaSanitizada}" · ${resultadoCorte.procesados} movido(s) en Novedades de ${periodo} con sus novedades${corregidosYaEnArea ? ` (${corregidosYaEnArea} ya tenían el área nueva en Personal pero seguían en la tabla anterior)` : ''}`
+            ? `✅ ${ids.length} agentes corregidos a "${areaNuevaSanitizada}" · ${resultadoCorte.procesados} movido(s) en Novedades de ${periodo} con sus novedades${corregidosYaEnArea ? ` (${corregidosYaEnArea} ya tenían el área nueva en Personal pero seguían en la tabla anterior)` : ''}${agregadosSinTabla ? ` · ${agregadosSinTabla} no figuraban en ninguna tabla del mes y se agregaron con novedades en blanco` : ''}`
             : `✅ Área corregida en Personal. En Novedades de ${periodo} no había nada que mover: ya figuran en "${areaNuevaSanitizada}" o en ninguna tabla abierta`)
         : `✅ ${ids.length} agentes actualizados a "${areaNuevaSanitizada}" · ${resultadoCorte.procesados} partidos en Novedades desde el día ${diaCorte}`,
       'ok'
