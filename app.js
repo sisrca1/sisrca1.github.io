@@ -6026,11 +6026,12 @@ async function poblarAreaEnvios() {
     comboboxAreaEnvios = crearComboboxArea({
       inputId: 'area-select-buscar',
       listaId: 'area-select-lista',
-      onSeleccionar: (area) => { $('area-select').value = area; try { actualizarBotonEnviar(); } catch (e) {} }
+      onSeleccionar: (area) => { $('area-select').value = area; try { actualizarUiRar(); } catch (e) {} try { actualizarBotonEnviar(); } catch (e) {} }
     });
   }
   if (comboboxAreaEnvios) comboboxAreaEnvios.actualizar(areas, preseleccion);
   if (oculto) oculto.value = preseleccion;
+  cargarAreasRar();
 
   // Área única: campo fijo; sin áreas: campo bloqueado con el motivo
   const fijo = !info.libre && areas.length === 1;
@@ -6200,7 +6201,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (tabName === 'resumen') { poblarSelectoresResumen(); cargarResumenGeneral(); poblarSelectoresResumen('resumen-efectivo'); }
       if (tabName === 'importar') { cargarDirectorioPersonal(); poblarSelectoresBackupManual(); }
       if (tabName === 'areas') cargarAreasPanel();
-      if (tabName === 'config') { cargarConfigPanel(); iniciarComprimidos(); }
+      if (tabName === 'config') { cargarConfigPanel(); iniciarComprimidos(); iniciarAreasRar(); }
       if (tabName === 'llenado') iniciarLlenadoMes();
       aplicarPermisosBotones();
     });
@@ -6230,8 +6231,35 @@ document.addEventListener('DOMContentLoaded', async () => {
 /* ══════════════════════════════════
    SELECTORES DE ARCHIVO
 ══════════════════════════════════ */
+/* ── Áreas autorizadas para subir RAR/ZIP (campo areasRar de sistema/config_cierre) ── */
+let _areasRar = [];
+const _EXT_COMPRIMIDO = ['rar', 'zip'];
+async function cargarAreasRar() {
+  try {
+    await _firebaseReady;
+    const snap = await window._fb.getDoc(window._fb.doc(db, 'sistema', 'config_cierre'));
+    const d = snap.exists() ? snap.data() : {};
+    _areasRar = Array.isArray(d.areasRar) ? d.areasRar.map(String) : [];
+  } catch (e) { console.warn('No se pudo leer las áreas autorizadas para RAR/ZIP:', e); }
+  actualizarUiRar();
+  return _areasRar;
+}
+function areaPuedeRar(area) { return !!area && (esAdmin() || _areasRar.includes(area)); }
+function actualizarUiRar() {
+  const area = $('area-select')?.value || '';
+  const ok = areaPuedeRar(area);
+  const hint = $('dz-hint-novedades');
+  if (hint) hint.textContent = ok ? 'Archivos .pdf, .rar o .zip' : 'Solo archivos .pdf';
+  const fi = $('file-input'); if (fi) fi.accept = ok ? '.pdf,.rar,.zip' : '.pdf';
+  /* Si cambió a un área sin permiso y ya había un comprimido elegido, se descarta */
+  if (!ok && archivoSeleccionado && _EXT_COMPRIMIDO.includes((archivoSeleccionado.name.split('.').pop() || '').toLowerCase())) {
+    $('btn-cambiar')?.click();
+    toast('Esa área no está autorizada para subir RAR/ZIP: elija un PDF', 'err');
+  }
+}
+
 function abrirSelectorArchivo() {
-  const i=document.createElement('input'); i.type='file'; i.accept='.pdf'; i.style.display='none';
+  const i=document.createElement('input'); i.type='file'; i.accept = areaPuedeRar($('area-select')?.value) ? '.pdf,.rar,.zip' : '.pdf'; i.style.display='none';
   i.addEventListener('change', () => { if(i.files[0]) seleccionar(i.files[0]); i.remove(); });
   document.body.appendChild(i); i.click();
 }
@@ -6276,11 +6304,17 @@ function quitarActa() {
 
 function seleccionar(f) {
   const ext = f.name.split('.').pop().toLowerCase();
-  if (ext !== 'pdf') { toast('Solo se aceptan las novedades firmadas en PDF (.pdf)','err'); return; }
+  const esComprimido = _EXT_COMPRIMIDO.includes(ext);
+  if (ext !== 'pdf' && !esComprimido) { toast('Solo se aceptan las novedades firmadas en PDF (.pdf)','err'); return; }
+  if (esComprimido) {
+    const _area = $('area-select')?.value;
+    if (!_area) { toast('Seleccione primero su área para verificar si puede subir archivo comprimido','err'); return; }
+    if (!areaPuedeRar(_area)) { toast('Su área no está autorizada para subir RAR/ZIP. Suba el PDF de las novedades firmadas','err'); return; }
+  }
   archivoSeleccionado = f;
   $('fp-nombre').textContent = f.name;
   $('fp-peso').textContent   = formatSize(f.size);
-  const m=$('fp-modo'); if(m) m.textContent='☁️ Google Drive';
+  const m=$('fp-modo'); if(m) m.textContent = esComprimido ? '🗜️ Archivo comprimido · ☁️ Google Drive' : '☁️ Google Drive';
   $('dropzone').style.display     = 'none';
   $('file-preview').style.display = 'flex';
   actualizarBotonEnviar();
@@ -7318,6 +7352,16 @@ async function enviarArchivo() {
     }
   }
   const detalleVal = ($('detalle-envio')?.value||'').trim();
+  {
+    const _extSel = (archivoSeleccionado.name.split('.').pop() || '').toLowerCase();
+    if (_extSel !== 'pdf') {
+      await cargarAreasRar();   // lectura fresca: la autorización pudo cambiar
+      if (!_EXT_COMPRIMIDO.includes(_extSel) || !areaPuedeRar(areaVal)) {
+        toast('❌ Su área no está autorizada para subir RAR/ZIP. Suba el PDF de las novedades firmadas', 'err');
+        return;
+      }
+    }
+  }
 
   /* Nombres estandarizados: NRO_MES_MES_AREA_AÑO (+ sufijo según tipo) */
   const nombreBase        = nombreBaseEnvio(areaVal);
@@ -14372,6 +14416,73 @@ window.anularEnvioConfirmar = anularEnvioConfirmar;
 
 /* ── Identificar carpetas de Drive con archivos RAR / ZIP / 7Z (solo administrador, solo consulta) ── */
 let _czMeses = null, _czResultados = [], _czBuscando = false;
+
+/* ── Panel: áreas autorizadas para subir RAR/ZIP (solo administrador) ── */
+async function iniciarAreasRar() {
+  if (!esAdmin()) return;
+  const sel = $('rar-area-add');
+  if (sel && !sel.dataset.listo) {
+    try {
+      const areas = await obtenerAreasNovedades();
+      sel.innerHTML = '<option value="">— Seleccione un área —</option>' +
+        areas.map(a => `<option value="${mantEsc(a)}">${mantEsc(a)}</option>`).join('');
+      try { hacerSelectBuscable(sel); } catch (e) {}
+      sel.dataset.listo = '1';
+    } catch (e) { console.warn('Áreas RAR:', e); }
+  }
+  await cargarAreasRar();
+  pintarAreasRar();
+}
+
+function pintarAreasRar() {
+  const cont = $('rar-lista');
+  if (!cont) return;
+  if (!_areasRar.length) {
+    cont.innerHTML = '<div style="color:var(--txt2);font-size:12px;">Ninguna área autorizada: todas suben solo PDF.</div>';
+    return;
+  }
+  const ord = [..._areasRar].sort((a, b) => a.localeCompare(b, 'es'));
+  cont.innerHTML = `<div style="font-size:12px;color:var(--txt2);margin-bottom:6px;">${ord.length} área(s) autorizada(s):</div>` +
+    ord.map(a => `<div style="display:flex;align-items:center;gap:10px;padding:6px 10px;border:1px solid #e5e7eb;border-radius:8px;margin-bottom:6px;">
+      <span style="flex:1;">🗜️ ${mantEsc(a)}</span>
+      <button class="btn btn-sm" onclick="quitarAreaRar(decodeURIComponent('${encodeURIComponent(a)}'))">✕ Quitar</button></div>`).join('');
+}
+
+async function _guardarAreasRar(nuevas, accion, area) {
+  const antes = [..._areasRar];
+  await window._fb.setDoc(window._fb.doc(db, 'sistema', 'config_cierre'),
+    { areasRar: nuevas, actualizadoPor: usuario.email, fechaActualizacion: new Date() }, { merge: true });
+  _areasRar = nuevas;
+  try {
+    await registrarEnAuditoria(accion, area, usuario.email, null, null, { antes, despues: nuevas },
+      `${accion === 'autorizar_rar' ? 'Autorizó' : 'Quitó la autorización de'} subir RAR/ZIP: ${area}`);
+  } catch (e) { console.warn('Auditoría RAR:', e); }
+  pintarAreasRar();
+}
+
+async function autorizarAreaRar() {
+  if (!esAdmin()) { toast('❌ Solo el administrador', 'err'); return; }
+  const area = ($('rar-area-add')?.value || '').trim();
+  if (!area) { toast('Seleccione un área', 'err'); return; }
+  await cargarAreasRar();
+  if (_areasRar.includes(area)) { toast('Esa área ya está autorizada', 'info'); return; }
+  try {
+    await _guardarAreasRar([..._areasRar, area], 'autorizar_rar', area);
+    toast(`✅ ${area} ahora puede subir RAR/ZIP`, 'ok');
+  } catch (e) { toast('❌ No se pudo guardar: ' + (e.message || e), 'err'); }
+}
+
+async function quitarAreaRar(area) {
+  if (!esAdmin()) { toast('❌ Solo el administrador', 'err'); return; }
+  if (!await confirmarAccion(`¿Quitar a «${area}» la autorización para subir RAR/ZIP? Volverá a subir solo PDF.`, 'Quitar autorización')) return;
+  try {
+    await cargarAreasRar();
+    await _guardarAreasRar(_areasRar.filter(a => a !== area), 'quitar_rar', area);
+    toast('Autorización retirada', 'ok');
+  } catch (e) { toast('❌ No se pudo guardar: ' + (e.message || e), 'err'); }
+}
+window.autorizarAreaRar = autorizarAreaRar;
+window.quitarAreaRar = quitarAreaRar;
 
 async function iniciarComprimidos() {
   const sel = $('cz-mes');

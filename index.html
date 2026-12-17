@@ -406,7 +406,7 @@
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6b7280" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             </div>
             <span class="dz-label">Haga clic para seleccionar</span>
-            <span class="dz-hint">Solo archivos .pdf</span>
+            <span class="dz-hint" id="dz-hint-novedades">Solo archivos .pdf</span>
           </div>
           <input type="file" id="file-input" accept=".pdf">
           <div id="file-preview" class="file-preview">
@@ -1419,6 +1419,22 @@
 
       <!-- TAB: Configuración del cierre mensual -->
       <div id="admin-tab-config" class="admin-tab-content" style="display:none">
+        <div class="panel-white" style="padding:20px;margin-bottom:16px;" data-permiso="__solo_admin__">
+          <div class="sec-titulo">🗜️ Áreas autorizadas para subir RAR / ZIP</div>
+          <p style="color:var(--txt2);margin-bottom:12px;font-size:12px;">
+            Solo las áreas de esta lista podrán subir sus <strong>novedades firmadas</strong> en archivo <strong>.rar o .zip</strong> (además del PDF).
+            Las demás áreas seguirán subiendo únicamente PDF. El Informe de Entrega y el Acta siempre son PDF.
+          </p>
+          <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
+            <div class="form-field" style="min-width:280px;flex:1;margin-bottom:0;">
+              <label class="form-label">Área</label>
+              <select id="rar-area-add" class="form-select"></select>
+            </div>
+            <button class="btn btn-primary" onclick="autorizarAreaRar()">✅ Autorizar</button>
+          </div>
+          <div id="rar-lista" style="margin-top:12px;"></div>
+        </div>
+
         <div class="panel-white" style="padding:20px;margin-bottom:16px;" data-permiso="__solo_admin__">
           <div class="sec-titulo">📦 Archivos RAR / ZIP en Google Drive</div>
           <p style="color:var(--txt2);margin-bottom:12px;font-size:12px;">
@@ -2633,6 +2649,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261217v"></script>
+<script type="module" src="app.js?v=20261217w"></script>
 </body>
 </html>
