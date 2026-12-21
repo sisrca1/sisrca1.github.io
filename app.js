@@ -556,6 +556,8 @@ const tienePermisoAccion = (key) => {
   if (permisoUsuario?.tipo === 'parcial') return (permisoUsuario.acciones || []).includes(key);
   // El supervisor puede ver y exportar cualquier cosa, pero nunca crear/editar/eliminar/aprobar/importar
   if (permisoUsuario?.tipo === 'supervisor') return key.endsWith('_ver') || key.endsWith('_exportar');
+  // Supervisor de áreas: SOLO ver (Envíos realizados y Áreas que llenaron), nunca exportar ni modificar
+  if (permisoUsuario?.tipo === 'supervisor_areas') return key === 'envios_ver' || key === 'resumen_ver';
   return false;
 };
 
@@ -564,6 +566,7 @@ const tienePermisoAccion = (key) => {
 const tabPermitido = (tabName) => {
   if (esAdmin()) return true;
   if (permisoUsuario?.tipo === 'supervisor') return true;
+  if (permisoUsuario?.tipo === 'supervisor_areas') return tabName === 'envios' || tabName === 'llenado';
   if (permisoUsuario?.tipo !== 'parcial') return false;
   if (tabName === 'llenado') return puedeVerLlenadoMes();
   const grupo = PERMISOS_DISPONIBLES.find(g => g.tab === tabName);
@@ -572,8 +575,36 @@ const tabPermitido = (tabName) => {
 };
 
 const tieneAccesoPanel = () =>
-  esAdmin() || (permisoUsuario && (permisoUsuario.tipo === 'parcial' || permisoUsuario.tipo === 'supervisor'));
+  esAdmin() || (permisoUsuario && (permisoUsuario.tipo === 'parcial' || permisoUsuario.tipo === 'supervisor' || permisoUsuario.tipo === 'supervisor_areas'));
 const esSupervisor = () => !esAdmin() && permisoUsuario && permisoUsuario.tipo === 'supervisor';
+
+/* ── Supervisor de áreas: solo lectura, limitado a las áreas que el administrador le asignó
+   (permisos_panel/{correo}.areasAsignadas, cargadas desde Excel). ── */
+const esSupervisorAreas = () => !esAdmin() && !!permisoUsuario && permisoUsuario.tipo === 'supervisor_areas';
+const _normAreaSup = a => String(a || '').replace(/\//g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
+function areasSupervisadasSet() {
+  if (!esSupervisorAreas()) return null;                         // null = sin restricción
+  return new Set((permisoUsuario.areasAsignadas || []).map(_normAreaSup));
+}
+function filtrarPorAreasSupervisadas(lista, getArea = x => x) {
+  const s = areasSupervisadasSet();
+  return s ? lista.filter(x => s.has(_normAreaSup(getArea(x)))) : lista;
+}
+/* En las pantallas de este rol se ocultan todos los botones de descarga */
+function ocultarExportacionesSupervisorAreas() {
+  if (!esSupervisorAreas()) return;
+  document.querySelectorAll('#admin-tab-envios button, #admin-tab-llenado button').forEach(b => {
+    const oc = b.getAttribute('onclick') || '';
+    if (/xportar|Excel/i.test(oc) || /excel/i.test(b.id || '')) b.style.display = 'none';
+  });
+}
+function restringirFiltroAreaSupervisor() {
+  const sel = $('filtro-area');
+  if (!sel || !esSupervisorAreas()) return;
+  const mias = (permisoUsuario.areasAsignadas || []).slice().sort((a, b) => String(a).localeCompare(String(b), 'es'));
+  sel.innerHTML = '<option value="">Mis áreas asignadas</option>' +
+    mias.map(a => `<option value="${String(a).replace(/"/g, '&quot;')}">${String(a).replace(/</g, '&lt;')}</option>`).join('');
+}
 
 async function usuarioTieneAreaAsignada() {
   try {
@@ -7781,9 +7812,11 @@ async function cargarAdmin(forzar = false, completo = false) {
     }
     const snap = await window._fb.getDocs(q);
     _adminCompleto = !!completo; _adminTs = Date.now();
-    docsAdmin  = snap.docs
-      .map(d => ({id:d.id,...d.data()}))
+    docsAdmin  = filtrarPorAreasSupervisadas(snap.docs
+      .map(d => ({id:d.id,...d.data()})), d => d.area)
       .sort((a,b) => (b.timestamp||'').localeCompare(a.timestamp||''));
+    restringirFiltroAreaSupervisor();
+    ocultarExportacionesSupervisorAreas();
     poblarFiltroAnio(docsAdmin);
     renderAdmin(docsAdmin);
     _avisoHistorialAdmin();
@@ -10935,6 +10968,7 @@ async function borrarTodaLaBasePersonal() {
 const PERFILES = {
   SECRETARIO:    { label: 'SECRETARIO',    color: 'gold',  desc: 'Carga las novedades de su área. Sin acceso al Panel de Control.' },
   SUPERVISOR:    { label: 'SUPERVISOR',    color: 'orange',  desc: 'Ve y exporta todo el sistema, incluida la auditoría. No puede modificar nada.' },
+  SUPERVISOR_AREAS: { label: 'SUPERVISOR DE ÁREAS', color: 'orange', desc: 'Solo consulta: ve únicamente las áreas que se le asignen por Excel (Envíos realizados y Áreas que llenaron). No puede modificar ni descargar nada.' },
   ADMINISTRADOR: { label: 'ADMINISTRADOR', color: 'green', desc: 'Acceso completo al Panel de Control: importar, accesos, desbloqueos, auditoría.' },
 };
 
@@ -10981,6 +11015,7 @@ function resolverPerfil(correo, permisoDoc) {
   if (ADMIN_EMAILS.map(x => x.toLowerCase()).includes(String(correo).toLowerCase())) return 'RAIZ';
   if (!permisoDoc) return 'SECRETARIO';
   if (permisoDoc.tipo === 'supervisor') return 'SUPERVISOR';
+  if (permisoDoc.tipo === 'supervisor_areas') return 'SUPERVISOR_AREAS';
   if (permisoDoc.tipo === 'parcial') {
     const todas = PERMISOS_DISPONIBLES.flatMap(g => g.acciones).map(a => a.key);
     const tiene = permisoDoc.acciones || [];
@@ -11288,6 +11323,18 @@ async function guardarPerfilAcceso() {
       await window._fb.setDoc(ref, {
         correo, tipo: 'supervisor', acciones: [], perfil: 'SUPERVISOR', ultimaEdicion: new Date()
       });
+    } else if (perfil === 'SUPERVISOR_AREAS') {
+      /* Conserva las áreas ya asignadas (si las había); se cargan/actualizan por Excel */
+      let previas = [];
+      try {
+        const s = await window._fb.getDoc(ref);
+        if (s.exists() && Array.isArray(s.data().areasAsignadas)) previas = s.data().areasAsignadas;
+      } catch (e) {}
+      await window._fb.setDoc(ref, {
+        correo, tipo: 'supervisor_areas', acciones: [], areasAsignadas: previas,
+        perfil: 'SUPERVISOR_AREAS', ultimaEdicion: new Date()
+      });
+      if (!previas.length) toast('ℹ️ Aún no tiene áreas: cárguelas con «Cargar supervisores de áreas (Excel)»', 'info');
     } else if (perfil === 'ADMINISTRADOR') {
       const todas = PERMISOS_DISPONIBLES.flatMap(g => g.acciones).map(a => a.key);
       await window._fb.setDoc(ref, {
@@ -11305,6 +11352,148 @@ async function guardarPerfilAcceso() {
     toast('❌ Error: ' + e.message, 'err');
   }
 }
+
+/* ── Supervisores de áreas: carga desde Excel (solo administrador) ──
+   Excel con CORREO y ÁREA (una fila por área). Por cada correo del archivo, la lista de áreas
+   REEMPLAZA a la anterior. Quien ya sea Administrador/Supervisor/Personalizado no se toca. */
+let supAreasPendiente = null;
+const _sinTilSup = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+async function cargarSupervisoresAreasDesdeExcel(ev) {
+  const input = ev.target;
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  if (!esAdmin()) { toast('❌ Solo el administrador puede hacerlo', 'err'); return; }
+  try {
+    toast('⏳ Leyendo el archivo...', 'ok');
+    const filas = await leerArchivoTabular(file);
+    if (filas.length < 2) { toast('❌ El archivo está vacío o mal formateado', 'err'); return; }
+    const enc = (filas[0] || []).map(_sinTilSup);
+    const buscar = nombres => { for (const n of nombres) { const i = enc.indexOf(n); if (i !== -1) return i; } return -1; };
+    const iCorreo = buscar(['correo', 'email', 'e-mail', 'mail', 'correo electronico']);
+    const iArea   = buscar(['area', 'area asignada', 'area supervisada']);
+    if (iCorreo === -1 || iArea === -1) {
+      toast('❌ El archivo debe tener un encabezado con CORREO y ÁREA', 'err');
+      return;
+    }
+
+    const [catalogo, permSnap] = await Promise.all([
+      obtenerAreasNovedades(),
+      window._fb.getDocs(window._fb.collection(db, 'permisos_panel')),
+    ]);
+    const oficial = new Map();
+    catalogo.forEach(a => oficial.set(_sinTilSup(a), a));
+    const permisos = new Map();
+    permSnap.forEach(d => permisos.set(String(d.id).toLowerCase(), d.data()));
+
+    const porCorreo = new Map();
+    let invalidos = 0;
+    filas.slice(1).forEach(f => {
+      const correo = String(f[iCorreo] || '').trim().toLowerCase();
+      const areaTxt = String(f[iArea] || '').trim();
+      if (!correo && !areaTxt) return;
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) { invalidos++; return; }
+      if (!porCorreo.has(correo)) porCorreo.set(correo, { areas: new Set(), noEnc: new Set() });
+      const e = porCorreo.get(correo);
+      if (!areaTxt) return;
+      const of = oficial.get(_sinTilSup(areaTxt));
+      if (of) e.areas.add(of); else e.noEnc.add(areaTxt);
+    });
+
+    const items = [...porCorreo.entries()].map(([correo, e]) => {
+      const perfil = resolverPerfil(correo, permisos.get(correo));
+      const previas = perfil === 'SUPERVISOR_AREAS' ? (permisos.get(correo).areasAsignadas || []) : [];
+      let accion, motivo = '';
+      if (['RAIZ', 'ADMINISTRADOR', 'SUPERVISOR', 'PERSONALIZADO'].includes(perfil)) {
+        accion = 'omitir';
+        motivo = `Ya tiene el perfil ${perfil === 'RAIZ' ? 'ADMINISTRADOR RAÍZ' : (PERFILES[perfil]?.label || perfil)}; cámbielo antes en Accesos`;
+      } else if (!e.areas.size) {
+        accion = 'omitir';
+        motivo = 'Ninguna de sus áreas existe en el sistema';
+      } else {
+        accion = perfil === 'SUPERVISOR_AREAS' ? 'actualiza' : 'nuevo';
+      }
+      return { correo, areas: [...e.areas].sort((a, b) => a.localeCompare(b, 'es')), noEnc: [...e.noEnc], accion, motivo, previas };
+    }).sort((a, b) => a.correo.localeCompare(b.correo));
+
+    supAreasPendiente = { items, invalidos };
+    _pintarSupAreas();
+    $('modal-sup-areas').style.display = 'flex';
+  } catch (e) {
+    console.error(e);
+    toast('❌ No se pudo leer el archivo: ' + (e.message || e), 'err');
+  }
+}
+
+function _pintarSupAreas() {
+  const p = supAreasPendiente;
+  if (!p) return;
+  const nuevos = p.items.filter(i => i.accion === 'nuevo').length;
+  const actual = p.items.filter(i => i.accion === 'actualiza').length;
+  const omit   = p.items.filter(i => i.accion === 'omitir').length;
+  const noEnc  = p.items.reduce((s, i) => s + i.noEnc.length, 0);
+  $('sup-areas-sub').textContent = `${p.items.length} correo(s) en el archivo`;
+  const chip = (txt, col) => `<span style="background:${col}22;color:${col};border:1px solid ${col}55;border-radius:999px;padding:2px 10px;font-size:11px;font-weight:700;">${txt}</span>`;
+  const etiqueta = { nuevo: ['NUEVO', '#16a34a'], actualiza: ['REEMPLAZA ÁREAS', '#2563eb'], omitir: ['OMITIDO', '#dc2626'] };
+  $('sup-areas-cuerpo').innerHTML = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+      ${chip(nuevos + ' nuevo(s)', '#16a34a')}${chip(actual + ' con áreas reemplazadas', '#2563eb')}${chip(omit + ' omitido(s)', '#dc2626')}
+      ${noEnc ? chip(noEnc + ' área(s) no encontrada(s)', '#d97706') : ''}${p.invalidos ? chip(p.invalidos + ' fila(s) con correo inválido', '#d97706') : ''}
+    </div>
+    <table class="llm-tabla" style="width:100%;">
+      <thead><tr><th>Correo</th><th>Acción</th><th>Áreas</th><th>Observación</th></tr></thead>
+      <tbody>${p.items.map(i => {
+        const [t, c] = etiqueta[i.accion];
+        const obs = [i.motivo,
+          i.noEnc.length ? 'No existen en el sistema (se ignoran): ' + i.noEnc.join(', ') : '',
+          i.accion === 'actualiza' ? `Tenía ${i.previas.length} área(s) antes` : ''].filter(Boolean).join(' · ');
+        return `<tr><td>${mantEsc(i.correo)}</td>
+          <td><span style="color:${c};font-weight:700;font-size:11px;">${t}</span></td>
+          <td>${i.areas.length ? `<strong>${i.areas.length}</strong>: ` + mantEsc(i.areas.join(', ')) : '—'}</td>
+          <td style="font-size:11px;color:var(--txt2);">${mantEsc(obs)}</td></tr>`;
+      }).join('')}</tbody>
+    </table>`;
+  const btn = $('btn-sup-areas-aplicar');
+  btn.disabled = (nuevos + actual) === 0;
+  btn.textContent = (nuevos + actual) ? `Aplicar a ${nuevos + actual} supervisor(es)` : 'Nada que aplicar';
+}
+
+function cerrarModalSupAreas() {
+  $('modal-sup-areas').style.display = 'none';
+  supAreasPendiente = null;
+}
+
+async function aplicarSupervisoresAreas() {
+  if (!esAdmin()) { toast('❌ Solo el administrador', 'err'); return; }
+  const p = supAreasPendiente;
+  if (!p) return;
+  const aplicar = p.items.filter(i => i.accion === 'nuevo' || i.accion === 'actualiza');
+  if (!aplicar.length) return;
+  const btn = $('btn-sup-areas-aplicar');
+  btn.disabled = true;
+  let ok = 0, fallos = 0;
+  for (const i of aplicar) {
+    try {
+      await window._fb.setDoc(window._fb.doc(db, 'permisos_panel', i.correo), {
+        correo: i.correo, tipo: 'supervisor_areas', acciones: [], areasAsignadas: i.areas,
+        perfil: 'SUPERVISOR_AREAS', ultimaEdicion: new Date()
+      });
+      try {
+        await registrarEnAuditoria('asignar_supervisor_areas', i.areas.join(', '), i.correo, null, null,
+          { areas: i.areas, antes: i.previas, accion: i.accion },
+          `${i.accion === 'nuevo' ? 'Supervisor de áreas creado' : 'Áreas del supervisor reemplazadas'}: ${i.correo} → ${i.areas.length} área(s)`);
+      } catch (e) { console.warn('Auditoría supervisor de áreas:', e); }
+      ok++;
+    } catch (e) { console.error(e); fallos++; }
+  }
+  cerrarModalSupAreas();
+  toast(fallos ? `⚠️ ${ok} aplicado(s), ${fallos} con error` : `✅ ${ok} supervisor(es) de áreas guardado(s)`, fallos ? 'err' : 'ok');
+  cargarAccesos();
+}
+window.cargarSupervisoresAreasDesdeExcel = cargarSupervisoresAreasDesdeExcel;
+window.cerrarModalSupAreas = cerrarModalSupAreas;
+window.aplicarSupervisoresAreas = aplicarSupervisoresAreas;
 
 /* ── Bloquear / activar ── */
 async function alternarBloqueoAcceso(docId) {
@@ -11831,6 +12020,7 @@ const ACCIONES_AUDITORIA = [
     { v: 'activar_acceso',                l: 'Activar acceso' },
     { v: 'importar_accesos',              l: 'Importar accesos' },
     { v: 'cambiar_perfil',                l: 'Cambiar perfil' },
+    { v: 'asignar_supervisor_areas',      l: 'Asignar supervisor de áreas' },
     { v: 'asignar_permiso',               l: 'Asignar permiso' },
     { v: 'quitar_permiso',                l: 'Quitar permiso' },
   ]},
@@ -14208,9 +14398,10 @@ async function analizarLlenadoMes(periodo) {
       obtenerAreasNovedades(),
       puedeVerContacto ? cargarContactosPorArea() : Promise.resolve(new Map()),
     ]);
-    const areas = [...new Set(areasCatalogo.map(a => String(a || '').trim()).filter(Boolean))];
+    const areas = filtrarPorAreasSupervisadas([...new Set(areasCatalogo.map(a => String(a || '').trim()).filter(Boolean))]);
     const filas = [];
     const TAM_LOTE = 25;
+    ocultarExportacionesSupervisorAreas();
     for (let i = 0; i < areas.length; i += TAM_LOTE) {
       const leidas = await Promise.all(areas.slice(i, i + TAM_LOTE).map(async area => {
         try {
@@ -14936,6 +15127,7 @@ function cerrarModalLlenadoMes() {
 }
 
 async function exportarLlenadoMesExcel() {
+  if (esSupervisorAreas()) { toast('❌ Su perfil es de solo consulta', 'err'); return; }
   if (!llenadoMesCache) { toast('Todavía no hay datos cargados', 'err'); return; }
   const { periodo, filas, puedeVerContacto } = llenadoMesCache;
   const hayEnvios = filas.some(f => f.envio);
