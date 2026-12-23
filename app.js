@@ -566,7 +566,8 @@ const tienePermisoAccion = (key) => {
 const tabPermitido = (tabName) => {
   if (esAdmin()) return true;
   if (permisoUsuario?.tipo === 'supervisor') return true;
-  if (permisoUsuario?.tipo === 'supervisor_areas') return tabName === 'envios' || tabName === 'llenado';
+  if (permisoUsuario?.tipo === 'supervisor_areas') return tabName === 'envios' || tabName === 'llenado';   // 'ausencias' no
+  if (tabName === 'ausencias') return false;
   if (permisoUsuario?.tipo !== 'parcial') return false;
   if (tabName === 'llenado') return puedeVerLlenadoMes();
   const grupo = PERMISOS_DISPONIBLES.find(g => g.tab === tabName);
@@ -6234,6 +6235,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (tabName === 'areas') cargarAreasPanel();
       if (tabName === 'config') { cargarConfigPanel(); iniciarComprimidos(); iniciarAreasRar(); }
       if (tabName === 'llenado') iniciarLlenadoMes();
+      if (tabName === 'ausencias') iniciarAusencias();
       aplicarPermisosBotones();
     });
   });
@@ -14856,6 +14858,215 @@ async function exportarComprimidosExcel() {
 }
 window.buscarComprimidosDrive = buscarComprimidosDrive;
 window.exportarComprimidosExcel = exportarComprimidosExcel;
+
+/* ── Consulta de ausencias (X) por código ──
+   Busca códigos de agentes en las tablas de novedades de todas las áreas, en un rango de
+   meses, y muestra cuántos días tuvieron el/los código(s) de novedad elegidos. Solo lectura. */
+const _AUS_CODIGOS = ['X', 'OA', 'CS', 'B', 'LI', 'V', 'PE', 'FRA', 'S/N'];
+let _ausResultados = [];      // [{codigo, nombre, grado, total, detalle:[{periodo, area, dia, cod}]}]
+let _ausNoEncontrados = [];
+let _ausToken = 0;
+
+function iniciarAusencias() {
+  const desde = $('aus-desde'), hasta = $('aus-hasta');
+  if (desde && !desde.dataset.listo) {
+    const hoy = obtenerFechaParts();
+    const opts = [];
+    let p = hoy.periodo;
+    for (let i = 0; i < 36; i++) {
+      const [a, m] = p.split('-');
+      opts.push(`<option value="${p}">${obtenerNombreMes(m)} ${a}</option>`);
+      p = obtenerPeriodoAnterior(p);
+    }
+    desde.innerHTML = hasta.innerHTML = opts.join('');
+    hasta.value = hoy.periodo;
+    desde.value = `${hoy.periodo.split('-')[0]}-01`;          // por defecto: desde enero del año en curso
+    desde.dataset.listo = '1';
+  }
+  const cont = $('aus-novedades');
+  if (cont && !cont.dataset.listo) {
+    cont.innerHTML = _AUS_CODIGOS.map(c =>
+      `<label style="display:flex;align-items:center;gap:4px;"><input type="checkbox" class="aus-cod" value="${c}" ${c === 'X' ? 'checked' : ''}> ${c === 'X' ? 'X (ausencia)' : c}</label>`).join('');
+    cont.dataset.listo = '1';
+  }
+}
+
+async function cargarCodigosAusenciasExcel(ev) {
+  const input = ev.target;
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const filas = await leerArchivoTabular(file);
+    if (!filas.length) { toast('❌ El archivo está vacío', 'err'); return; }
+    const enc = (filas[0] || []).map(_sinTilSup);
+    let iCol = ['codigo', 'cod', 'codigos', 'code'].map(n => enc.indexOf(n)).find(i => i !== -1);
+    let desdeFila = 1;
+    if (iCol === undefined) { iCol = 0; desdeFila = 0; }                // sin encabezado: primera columna
+    const codigos = filas.slice(desdeFila).map(f => String(f[iCol] == null ? '' : f[iCol]).trim()).filter(Boolean);
+    const ta = $('aus-codigos');
+    const previos = (ta.value || '').trim();
+    ta.value = (previos ? previos + '\n' : '') + codigos.join('\n');
+    $('aus-excel-info').textContent = `✔ ${codigos.length} código(s) leídos de «${file.name}»`;
+  } catch (e) { console.error(e); toast('❌ No se pudo leer el Excel: ' + (e.message || e), 'err'); }
+}
+
+function _periodosEntre(desde, hasta) {
+  const lista = [];
+  let p = hasta;
+  for (let i = 0; i < 60 && p >= desde; i++) { lista.push(p); p = obtenerPeriodoAnterior(p); }
+  return lista.reverse();
+}
+
+function cancelarAusencias() { _ausToken++; $('aus-estado').textContent = '⏹ Búsqueda detenida.'; $('aus-buscar').disabled = false; $('aus-cancelar').style.display = 'none'; }
+
+async function buscarAusencias() {
+  const crudos = ($('aus-codigos').value || '').split(/[\s,;]+/).map(_normCodigoAgente).filter(Boolean);
+  const codigos = [...new Set(crudos)];
+  if (!codigos.length) { toast('Escriba o suba al menos un código', 'err'); return; }
+  const novs = [...document.querySelectorAll('.aus-cod:checked')].map(c => c.value);
+  if (!novs.length) { toast('Elija al menos un código de novedad', 'err'); return; }
+  let desde = $('aus-desde').value, hasta = $('aus-hasta').value;
+  if (desde > hasta) { const t = desde; desde = hasta; hasta = t; }
+  const periodos = _periodosEntre(desde, hasta);
+  const buscados = new Set(codigos);
+  const token = ++_ausToken;
+  $('aus-buscar').disabled = true;
+  $('aus-cancelar').style.display = '';
+  $('aus-excel').disabled = true;
+  $('aus-resultado').innerHTML = '';
+
+  const info = new Map();                       // código → {nombre, grado, detalle[]}
+  const vistos = new Set();                     // códigos hallados en alguna tabla (con o sin novedad)
+  try {
+    const areas = [...new Set(await obtenerAreasNovedades())];
+    const lote = 25;
+    for (let pi = 0; pi < periodos.length; pi++) {
+      const periodo = periodos[pi];
+      for (let i = 0; i < areas.length; i += lote) {
+        if (token !== _ausToken) return;
+        $('aus-estado').textContent = `Revisando ${periodo} (${pi + 1} de ${periodos.length}) · áreas ${Math.min(i + lote, areas.length)}/${areas.length}…`;
+        await Promise.all(areas.slice(i, i + lote).map(async area => {
+          try {
+            const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', area, periodo, 'datos'));
+            if (!snap.exists()) return;
+            (snap.data().agentes || []).forEach(a => {
+              const c = _normCodigoAgente(a.codigo);
+              if (!buscados.has(c)) return;
+              vistos.add(c);
+              if (!info.has(c)) info.set(c, { nombre: a.apellidosNombres || '', grado: a.grado || '', detalle: [] });
+              const r = info.get(c);
+              if (!r.nombre && a.apellidosNombres) r.nombre = a.apellidosNombres;
+              Object.entries(a.novedadesPorDia || {}).forEach(([dia, cod]) => {
+                if (novs.includes(cod)) r.detalle.push({ periodo, area, dia: Number(dia), cod });
+              });
+            });
+          } catch (e) { console.warn('No se pudo leer', area, periodo, e); }
+        }));
+      }
+    }
+    if (token !== _ausToken) return;
+    _ausResultados = codigos.filter(c => vistos.has(c)).map(c => {
+      const r = info.get(c);
+      r.detalle.sort((x, y) => x.periodo.localeCompare(y.periodo) || x.dia - y.dia);
+      return { codigo: c, nombre: r.nombre, grado: r.grado, total: r.detalle.length, detalle: r.detalle, novs };
+    }).sort((a, b) => b.total - a.total || a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
+    _ausNoEncontrados = codigos.filter(c => !vistos.has(c));
+    _pintarAusencias(desde, hasta, novs);
+    $('aus-estado').textContent = `✔ Listo: ${codigos.length} código(s) consultados en ${periodos.length} mes(es).`;
+    $('aus-excel').disabled = !_ausResultados.length;
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error en la consulta: ' + (e.message || e), 'err');
+    $('aus-estado').textContent = '❌ La consulta se interrumpió.';
+  } finally {
+    if (token === _ausToken) { $('aus-buscar').disabled = false; $('aus-cancelar').style.display = 'none'; }
+  }
+}
+
+function _resumenDetalleAus(r) {
+  const por = new Map();
+  r.detalle.forEach(d => {
+    const k = d.periodo + '|' + d.area;
+    if (!por.has(k)) por.set(k, { periodo: d.periodo, area: d.area, dias: [] });
+    por.get(k).dias.push(d.cod === r.novs[0] && r.novs.length === 1 ? d.dia : `${d.dia} (${d.cod})`);
+  });
+  return [...por.values()];
+}
+
+function _pintarAusencias(desde, hasta, novs) {
+  const cont = $('aus-resultado');
+  const conAus = _ausResultados.filter(r => r.total > 0).length;
+  const etiqueta = novs.join(', ');
+  const chip = (t, c) => `<span style="background:${c}22;color:${c};border:1px solid ${c}55;border-radius:999px;padding:2px 10px;font-size:11px;font-weight:700;margin-right:6px;">${t}</span>`;
+  let html = `<div style="margin-bottom:10px;">${chip(_ausResultados.length + ' código(s) encontrado(s)', '#2563eb')}${chip(conAus + ' con «' + mantEsc(etiqueta) + '»', '#dc2626')}${chip((_ausResultados.length - conAus) + ' sin ninguna', '#16a34a')}${_ausNoEncontrados.length ? chip(_ausNoEncontrados.length + ' sin datos en el rango', '#d97706') : ''}</div>`;
+  if (_ausResultados.length) {
+    html += `<table class="llm-tabla" style="width:100%;"><thead><tr><th>Código</th><th>Apellidos y nombres</th><th>Grado</th><th style="text-align:center;">Total (${mantEsc(etiqueta)})</th><th>Detalle</th></tr></thead><tbody>` +
+      _ausResultados.map(r => {
+        const det = _resumenDetalleAus(r);
+        const [aa, mm] = [null, null];
+        const txt = det.length
+          ? det.map(x => { const [a, m] = x.periodo.split('-'); return `<div><strong>${obtenerNombreMes(m)} ${a}</strong> · ${mantEsc(x.area)} · días ${mantEsc(x.dias.join(', '))}</div>`; }).join('')
+          : '<span style="color:var(--txt2);">Ninguna en el rango</span>';
+        return `<tr><td>${mantEsc(r.codigo)}</td><td>${mantEsc(r.nombre)}</td><td>${mantEsc(r.grado)}</td>
+          <td style="text-align:center;font-weight:800;color:${r.total ? '#dc2626' : '#16a34a'};">${r.total}</td><td style="font-size:12px;">${txt}</td></tr>`;
+      }).join('') + '</tbody></table>';
+  }
+  if (_ausNoEncontrados.length) {
+    html += `<div style="margin-top:12px;font-size:12px;"><strong>Sin datos en el rango</strong> (no figuran en ninguna tabla de novedades de esos meses): ${mantEsc(_ausNoEncontrados.join(', '))}</div>`;
+  }
+  cont.innerHTML = html;
+}
+
+async function exportarAusenciasExcel() {
+  if (!_ausResultados.length) return;
+  try {
+    if (!window.ExcelJS) {
+      await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';
+        s.onload = res; s.onerror = rej; document.head.appendChild(s);
+      });
+    }
+    const wb = new ExcelJS.Workbook();
+    const w1 = wb.addWorksheet('RESUMEN');
+    w1.columns = [{ header: 'CÓDIGO', key: 'c', width: 12 }, { header: 'APELLIDOS Y NOMBRES', key: 'n', width: 42 },
+      { header: 'GRADO', key: 'g', width: 22 }, { header: 'NOVEDADES BUSCADAS', key: 'b', width: 20 }, { header: 'TOTAL DE DÍAS', key: 't', width: 14 },
+      { header: 'DETALLE', key: 'd', width: 90 }];
+    _ausResultados.forEach(r => w1.addRow({ c: r.codigo, n: r.nombre, g: r.grado, b: r.novs.join(', '), t: r.total,
+      d: _resumenDetalleAus(r).map(x => { const [a, m] = x.periodo.split('-'); return `${obtenerNombreMes(m)} ${a} · ${x.area} · días ${x.dias.join(', ')}`; }).join(' | ') }));
+    const w2 = wb.addWorksheet('DETALLE POR DÍA');
+    w2.columns = [{ header: 'CÓDIGO', key: 'c', width: 12 }, { header: 'APELLIDOS Y NOMBRES', key: 'n', width: 42 },
+      { header: 'MES', key: 'm', width: 18 }, { header: 'ÁREA', key: 'a', width: 38 }, { header: 'DÍA', key: 'd', width: 8 },
+      { header: 'FECHA', key: 'f', width: 14 }, { header: 'NOVEDAD', key: 'x', width: 10 }];
+    _ausResultados.forEach(r => r.detalle.forEach(d => {
+      const [a, m] = d.periodo.split('-');
+      w2.addRow({ c: r.codigo, n: r.nombre, m: `${obtenerNombreMes(m)} ${a}`, a: d.area, d: d.dia,
+        f: `${String(d.dia).padStart(2, '0')}/${m}/${a}`, x: d.cod });
+    }));
+    if (_ausNoEncontrados.length) {
+      const w3 = wb.addWorksheet('SIN DATOS');
+      w3.columns = [{ header: 'CÓDIGO SIN DATOS EN EL RANGO', key: 'c', width: 32 }];
+      _ausNoEncontrados.forEach(c => w3.addRow({ c }));
+    }
+    [w1, w2].forEach(w => {
+      const cab = w.getRow(1);
+      cab.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      cab.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3864' } };
+      w.views = [{ state: 'frozen', ySplit: 1 }];
+    });
+    const buffer = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'Consulta_ausencias.xlsx';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (e) { console.error(e); toast('No se pudo generar el Excel', 'err'); }
+}
+window.cargarCodigosAusenciasExcel = cargarCodigosAusenciasExcel;
+window.buscarAusencias = buscarAusencias;
+window.cancelarAusencias = cancelarAusencias;
+window.exportarAusenciasExcel = exportarAusenciasExcel;
 
 /* ── Listas desplegables con cuadro de búsqueda ──
    Convierte un <select> en un cuadro donde se escribe para filtrar. El <select> original

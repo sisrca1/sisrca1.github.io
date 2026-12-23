@@ -650,6 +650,7 @@
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="desbloqueos">🔓 Desbloqueos</button>
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="resumen">📊 Reportes</button>
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="llenado" id="tab-btn-llenado">📅 Áreas que llenaron</button>
+          <button class="btn-acc btn-acc-blue admin-tab" data-tab="ausencias" id="tab-btn-ausencias">🔍 Consulta de ausencias</button>
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="areas" id="tab-btn-areas" style="display:none;">🗺️ Áreas</button>
           <button class="btn-acc btn-acc-blue admin-tab" data-tab="config" id="tab-btn-config" style="display:none;">⚙️ Configuración</button>
         </div>
@@ -1380,6 +1381,50 @@
       </div>
 
       <!-- TAB: Áreas (solo superadmin) -->
+      <div id="admin-tab-ausencias" class="admin-tab-content" style="display:none">
+        <div class="panel-white" style="padding:16px 20px;">
+          <div class="sec-titulo">🔍 Consulta de ausencias (X) por código</div>
+          <p style="color:var(--txt2);margin-bottom:12px;font-size:12px;">
+            Escriba o pegue códigos de agentes, o suba un Excel con una columna <strong>CÓDIGO</strong>. Se buscan en las tablas de novedades
+            de <strong>todas las áreas</strong> del rango elegido, aunque el agente haya cambiado de área. Es solo consulta.
+          </p>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start;">
+            <div class="form-field" style="flex:1;min-width:260px;margin-bottom:0;">
+              <label class="form-label">Códigos (separados por coma, espacio o salto de línea)</label>
+              <textarea id="aus-codigos" class="form-input" rows="4" placeholder="Ej.: 9442, 10135, 5735"></textarea>
+              <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button class="btn btn-sm" onclick="$('aus-excel-file').click()">📥 Subir Excel de códigos</button>
+                <input type="file" id="aus-excel-file" accept=".xlsx,.xls,.csv" style="display:none;" onchange="cargarCodigosAusenciasExcel(event)">
+                <span id="aus-excel-info" style="font-size:11px;color:var(--txt2);"></span>
+              </div>
+            </div>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;">
+              <div class="form-field" style="margin-bottom:0;">
+                <label class="form-label">Desde</label>
+                <select id="aus-desde" class="form-select"></select>
+              </div>
+              <div class="form-field" style="margin-bottom:0;">
+                <label class="form-label">Hasta</label>
+                <select id="aus-hasta" class="form-select"></select>
+              </div>
+            </div>
+          </div>
+          <div style="margin-top:10px;">
+            <label class="form-label">Códigos de novedad a buscar</label>
+            <div id="aus-novedades" style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;"></div>
+          </div>
+          <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap;">
+            <button class="btn btn-primary" id="aus-buscar" onclick="buscarAusencias()">🔍 Buscar</button>
+            <button class="btn" id="aus-cancelar" onclick="cancelarAusencias()" style="display:none;">⏹ Detener</button>
+            <button class="btn" id="aus-excel" onclick="exportarAusenciasExcel()" disabled>📥 Descargar Excel</button>
+          </div>
+          <div id="aus-estado" style="margin-top:10px;font-size:12px;color:var(--txt2);"></div>
+        </div>
+        <div class="panel-white" style="padding:16px 20px;margin-top:12px;">
+          <div id="aus-resultado"></div>
+        </div>
+      </div>
+
       <div id="admin-tab-areas" class="admin-tab-content" style="display:none">
         <div class="panel-white" style="padding:20px;">
           <div class="sec-titulo">🗺️ Catálogo de Áreas</div>
@@ -2673,6 +2718,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261221a"></script>
+<script type="module" src="app.js?v=20261222a"></script>
 </body>
 </html>
