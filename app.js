@@ -3004,6 +3004,7 @@ function _efecCalcular(area, agentesTabla, personalLista, bajas) {
   (personalLista || []).forEach(p => { const c = _normCodigoAgente(p.codigo || p.id); if (c) porCod.set(c, p); });
   const enTabla = new Set();
   const sobran = [];
+  const otros = [];   // el resto de la tabla (coinciden o son traslados): se pueden marcar a mano para sacarlos
   let coinciden = 0, traslados = 0;
   (agentesTabla || []).forEach(a => {
     const c = _normCodigoAgente(a.codigo);
@@ -3012,11 +3013,12 @@ function _efecCalcular(area, agentesTabla, personalLista, bajas) {
     const p = porCod.get(c);
     const nombre = (a.apellidosNombres || (p ? `${p.apellidos || ''} ${p.nombres || ''}` : '')).trim();
     const base = { codigo: a.codigo, grado: a.grado || (p && p.grado) || '', nombre, agente: a, personal: p || null };
-    if (a.trasladadoA && sanitizarNombreArea(a.trasladadoA) !== areaS) { traslados++; return; }
+    if (a.trasladadoA && sanitizarNombreArea(a.trasladadoA) !== areaS) { traslados++; otros.push({ ...base, motivo: 'manual', detalle: `Traslado del mes a ${a.trasladadoA} (correcto)`, areaPersonal: (p && p.area) || '' }); return; }
     if (bajas.has(c)) { sobran.push({ ...base, motivo: 'baja', areaPersonal: (p && p.area) || '' }); return; }
     if (!p) { sobran.push({ ...base, motivo: 'sinPersonal', areaPersonal: '' }); return; }
     if (sanitizarNombreArea(p.area || '') !== areaS) { sobran.push({ ...base, motivo: 'otraArea', areaPersonal: p.area || '' }); return; }
     coinciden++;
+    otros.push({ ...base, motivo: 'manual', detalle: 'Coincide con Personal', areaPersonal: p.area || '' });
   });
   const faltan = [];
   (personalLista || []).forEach(p => {
@@ -3026,7 +3028,7 @@ function _efecCalcular(area, agentesTabla, personalLista, bajas) {
       faltan.push({ codigo: p.codigo || p.id, grado: p.grado || '', nombre: `${p.apellidos || ''} ${p.nombres || ''}`.trim(), personal: p });
     }
   });
-  return { sobran, faltan, coinciden, traslados, total: (agentesTabla || []).length };
+  return { sobran, faltan, otros, coinciden, traslados, total: (agentesTabla || []).length };
 }
 
 async function _efecCargarBase(forzar) {
@@ -3148,20 +3150,36 @@ function _efecPintar() {
       ${filas.length && !_efec.cerrado ? `<label style="font-size:11px;font-weight:600;color:var(--txt2);"><input type="checkbox" onchange="efectivosMarcarTodos('${g}', this.checked)"> marcar todos</label>` : ''}
     </div>
     ${filas.length ? `<table class="llm-tabla" style="width:100%;"><thead><tr><th style="width:30px;"></th><th>Código</th><th>Grado</th><th>Apellidos y nombres</th><th>Detalle</th></tr></thead><tbody>${filas.join('')}</tbody></table>` : '<div style="font-size:12px;color:#16a34a;">✔ Ninguno</div>'}`;
+  const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const filaT = o => `<tr data-txt="${mantEsc(norm(o.codigo + ' ' + o.nombre))}"><td><input type="checkbox" class="efec-chk" data-g="t" data-c="${mantEsc(_normCodigoAgente(o.codigo))}"></td>
+      <td>${mantEsc(o.codigo)}</td><td>${mantEsc(o.grado)}</td><td>${mantEsc(o.nombre)}</td><td style="font-size:11px;">${mantEsc(o.detalle)}${o.areaPersonal ? ' · Personal: ' + mantEsc(o.areaPersonal) : ''}</td></tr>`;
+  const todos = (!_efec.cerrado && r.otros.length) ? `
+    <div style="margin:14px 0 4px;font-weight:700;font-size:13px;color:#2563eb;">Toda la tabla (${r.otros.length}) — marque a quien ya no está en el área</div>
+    <input type="text" class="filtro-input" placeholder="🔍 Buscar por código o nombre…" style="width:100%;margin-bottom:6px;" oninput="efectivosFiltrarTabla(this.value)">
+    <table id="efec-tabla-todos" class="llm-tabla" style="width:100%;"><thead><tr><th style="width:30px;"></th><th>Código</th><th>Grado</th><th>Apellidos y nombres</th><th>Detalle</th></tr></thead><tbody>${r.otros.map(filaT).join('')}</tbody></table>` : '';
   $('efec-cuerpo').innerHTML =
     tabla('Sobran en la tabla', '#dc2626', r.sobran.map(filaS), 's') +
-    tabla('Faltan en la tabla', '#d97706', r.faltan.map(filaF), 'f');
-  $('efec-acciones').style.display = (!_efec.cerrado && (r.sobran.length || r.faltan.length)) ? 'block' : 'none';
+    tabla('Faltan en la tabla', '#d97706', r.faltan.map(filaF), 'f') + todos;
+  $('efec-acciones').style.display = (!_efec.cerrado && (r.sobran.length || r.faltan.length || r.otros.length)) ? 'block' : 'none';
 }
 
 function efectivosMarcarTodos(g, v) {
   document.querySelectorAll(`.efec-chk[data-g="${g}"]:not(:disabled)`).forEach(c => { c.checked = v; });
 }
 
+/* 's' = los de la tabla marcados (tanto de «Sobran» como de «Toda la tabla»); 'f' = los que faltan. */
 function _efecMarcados(g) {
-  const cods = new Set([...document.querySelectorAll(`.efec-chk[data-g="${g}"]:checked`)].map(c => c.dataset.c));
-  const lista = g === 's' ? _efec.res.sobran : _efec.res.faltan;
+  const sel = g === 's' ? '.efec-chk[data-g="s"]:checked, .efec-chk[data-g="t"]:checked' : '.efec-chk[data-g="f"]:checked';
+  const cods = new Set([...document.querySelectorAll(sel)].map(c => c.dataset.c));
+  const lista = g === 's' ? _efec.res.sobran.concat(_efec.res.otros || []) : _efec.res.faltan;
   return lista.filter(x => cods.has(_normCodigoAgente(x.codigo)));
+}
+
+function efectivosFiltrarTabla(q) {
+  const n = String(q || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  document.querySelectorAll('#efec-tabla-todos tbody tr').forEach(tr => {
+    tr.style.display = !n || tr.dataset.txt.includes(n) ? '' : 'none';
+  });
 }
 
 function _efecDatosCambio(x, areaAnterior, areaNueva) {
@@ -3257,7 +3275,9 @@ async function efectivosQuitar() {
   if (!(await confirmarAccion(
     `¿Quitar ${m.length} agente(s) de la tabla de «${_efec.area}» (${_efec.periodo})?\n\n${_efecLista(m)}\n\n` +
     (conDatos.length ? `⚠️ ${conDatos.length} de ellos tienen novedades cargadas que SE PERDERÁN en esta área (quedan guardadas en el registro de auditoría). Si son del área equivocada, mejor use «Mover».` : 'No tienen novedades cargadas.') +
-    '\n\nNo se modifica la Base de Personal.',
+    '\n\nNo se modifica la Base de Personal.' +
+    (m.some(x => x.motivo === 'manual' && sanitizarNombreArea(x.areaPersonal || '') === sanitizarNombreArea(_efec.area))
+      ? '\n\n⚠️ Algunos siguen con esta área en Personal: después aparecerán en «Faltan». Si cambiaron de área, use «Mover a otra área»; si se fueron, désele de baja en «Bajas».' : ''),
     'Quitar de la tabla'))) return;
   await _efecEjecutar(async () => {
     const ref = window._fb.doc(db, 'novedades', _efec.area, _efec.periodo, 'datos');
@@ -16196,6 +16216,7 @@ window.cerrarModalEfectivos         = cerrarModalEfectivos;
 window.efectivosTab                 = efectivosTab;
 window.efectivosComparar            = efectivosComparar;
 window.efectivosMarcarTodos         = efectivosMarcarTodos;
+window.efectivosFiltrarTabla        = efectivosFiltrarTabla;
 window.efectivosMoverAlAreaDePersonal = efectivosMoverAlAreaDePersonal;
 window.efectivosMoverAOtraArea      = efectivosMoverAOtraArea;
 window.efectivosQuitar              = efectivosQuitar;
