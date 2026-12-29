@@ -2403,6 +2403,27 @@
   </div>
 </div>
 
+<div id="modal-corr-excel" class="modal-overlay" style="display:none;z-index:800">
+  <div class="modal-card" style="max-width:1050px;width:97%;">
+    <div class="modal-header">
+      <div class="modal-ico">👥</div>
+      <div>
+        <div class="modal-titulo">Corregir efectivos con el Excel — vista previa</div>
+        <div class="modal-sub" id="cexc-sub"></div>
+      </div>
+      <button class="modal-cerrar" onclick="cerrarModalCorrExcel()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:12px;color:var(--txt2);margin-bottom:8px;">No se cambia nada hasta que presione «Aplicar». Solo el mes en curso; los meses cerrados no se tocan.</div>
+      <div id="cexc-cuerpo" style="max-height:58vh;overflow:auto;"></div>
+      <div class="modal-footer">
+        <button class="btn-modal-cancel" onclick="cerrarModalCorrExcel()">Cancelar</button>
+        <button class="btn-modal-primary" id="cexc-btn-aplicar" onclick="aplicarCorreccionExcel()">Aplicar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="modal-sup-areas" class="modal-overlay" style="display:none">
   <div class="modal-card" style="max-width:820px;width:96%;">
     <div class="modal-header">
@@ -2786,6 +2807,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261229b"></script>
+<script type="module" src="app.js?v=20261229c"></script>
 </body>
 </html>

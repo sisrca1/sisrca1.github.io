@@ -9769,6 +9769,10 @@ async function analizarActualizacionAreas() {
 ═════════════════════════════════════════ */
 let comparacionAreas = null;     // { filas:[{tipo, codigo, nombre, areaSistema, areaExcel}] }
 let comparacionFiltro = 'difieren';
+let comparacionAreasDesmarcadas = new Set();   // áreas del resumen que la administradora NO quiere corregir
+function toggleComparacionArea(area, marcada) {
+  if (marcada) comparacionAreasDesmarcadas.delete(area); else comparacionAreasDesmarcadas.add(area);
+}
 
 // Compara áreas sin distinguir mayúsculas, tildes ni espacios de más
 function _normAreaComparar(a) {
@@ -9828,7 +9832,7 @@ async function compararAreasConExcel() {
       const nombre = `${reg.apellidos || ''} ${reg.nombres || ''}`.trim();
       const coincide = _normAreaComparar(reg.area) === _normAreaComparar(areaExcel);
       resultado.push({ tipo: coincide ? 'coinciden' : 'difieren', codigo: reg.codigo || codigoBruto, nombre,
-        areaSistema: reg.area || '', areaExcel, baja: reg.estado === 'baja' });
+        areaSistema: reg.area || '', areaExcel, baja: reg.estado === 'baja', reg });
     }
     // En el sistema pero no en el Excel: solo efectivos activos de las áreas que SÍ trae el Excel
     base.forEach((reg, clave) => {
@@ -9855,6 +9859,7 @@ async function compararAreasConExcel() {
     }).sort((a, b) => a.area.localeCompare(b.area, 'es'));
 
     comparacionAreas = { filas: resultado, repetidos, resumen };
+    comparacionAreasDesmarcadas = new Set();
     comparacionFiltro = resultado.some(r => r.tipo === 'difieren') ? 'difieren' : 'todos';
     pintarComparacionAreas();
   } catch (e) {
@@ -9910,9 +9915,11 @@ function pintarComparacionAreas() {
       <div style="max-height:220px;overflow:auto;margin-top:6px;">
         <table style="width:100%;font-size:11px;border-collapse:collapse;">
           <thead><tr style="background:var(--bg);position:sticky;top:0;">
+            ${esAdmin() ? '<th style="padding:4px 8px;" title="Áreas a corregir con «Corregir efectivos con este Excel»">Corregir</th>' : ''}
             <th style="padding:4px 8px;text-align:left;">Área</th><th style="padding:4px 8px;">En el Excel</th><th style="padding:4px 8px;">En el sistema</th>
             <th style="padding:4px 8px;">Coinciden</th><th style="padding:4px 8px;">Difieren</th><th style="padding:4px 8px;">Solo Excel</th><th style="padding:4px 8px;">Sobran en el sistema</th></tr></thead>
           <tbody>${resumen.map(r => `<tr>
+            ${esAdmin() ? `<td style="padding:3px 8px;text-align:center;"><input type="checkbox" data-a="${mantEsc(r.area)}" ${comparacionAreasDesmarcadas.has(r.area) ? '' : 'checked'} onchange="toggleComparacionArea(this.dataset.a, this.checked)"></td>` : ''}
             <td style="padding:3px 8px;">${mantEsc(r.area)}</td><td style="padding:3px 8px;text-align:center;">${r.enExcel}</td><td style="padding:3px 8px;text-align:center;">${r.enSistema}</td>
             <td style="padding:3px 8px;text-align:center;color:#16a34a;">${r.coinciden}</td>
             <td style="padding:3px 8px;text-align:center;${r.difieren ? 'color:#dc2626;font-weight:700;' : ''}">${r.difieren}</td>
@@ -9925,6 +9932,7 @@ function pintarComparacionAreas() {
       <input type="text" id="comp-areas-buscar" class="filtro-input" style="max-width:320px;" placeholder="Buscar código, nombre o área..." oninput="pintarComparacionAreas()" value="${mantEsc($('comp-areas-buscar')?.value || '')}">
       <span style="color:var(--txt2);">${visibles.length} resultado(s)</span>
       <button type="button" class="btn-acc btn-acc-green" onclick="exportarComparacionAreas()">📥 Exportar comparación</button>
+      ${esAdmin() ? '<button type="button" class="btn-acc btn-acc-blue" onclick="abrirCorreccionExcel()">👥 Corregir efectivos con este Excel</button>' : ''}
     </div>
     <div style="max-height:380px;overflow:auto;">
       <table style="width:100%;font-size:11px;border-collapse:collapse;">
@@ -9976,6 +9984,262 @@ async function exportarComparacionAreas() {
   } catch (e) {
     toast('❌ No se pudo exportar: ' + e.message, 'err');
   }
+}
+
+/* ═════════════════════════════════════════
+   CORREGIR EFECTIVOS CON EL EXCEL DE «Comparar áreas con Excel» (solo administrador, mes en curso)
+   El Excel manda: dice quiénes son hoy los efectivos de cada área. Para las áreas marcadas
+   en el resumen se arma una vista previa (no cambia nada hasta confirmar):
+     · AUTOMÁTICOS: están en el Excel pero no en la tabla de Novedades del área (se agregan o se
+       traen con sus novedades desde la tabla donde estén) y/o Personal los tiene en otra área
+       (se corrige Personal).
+     · NO ESTÁN EN EL EXCEL: figuran en la tabla o en Personal de esa área pero el Excel no los trae;
+       la administradora decide por fila: nada / quitar de la tabla / mover a otra área.
+     · INFORMATIVOS: códigos del Excel que no existen en Personal, dados de baja, áreas sin tabla
+       del mes o con el mes cerrado (no se tocan).
+═════════════════════════════════════════ */
+let _cexc = null;
+
+/* Parte pura (sin Firestore): areas = [{ area, claveEx, doc:{existe, cerrado, agentes} }] */
+function _cexcPlanificar({ areas, filas, personal, bajas }) {
+  const auto = [], noExcel = [];
+  const info = { soloExcel: [], bajaExcel: [], sinTabla: [], cerradas: [] };
+  const porCod = new Map();
+  (personal || []).forEach(p => { const c = _normCodigoAgente(p.codigo || p.id); if (c) porCod.set(c, p); });
+  areas.forEach(({ area: A, claveEx, doc }) => {
+    const filasA = filas.filter(r => r.tipo !== 'solosistema' && _normAreaComparar(r.areaExcel) === claveEx);
+    const enExcel = new Set(filasA.map(r => _normCodigoAgente(r.codigo)));
+    filasA.filter(r => r.tipo === 'soloexcel').forEach(r => info.soloExcel.push({ codigo: r.codigo, area: A }));
+    if (doc.existe && doc.cerrado) { info.cerradas.push(A); return; }
+    if (!doc.existe) info.sinTabla.push(A);
+    const enTabla = new Set((doc.agentes || []).map(a => _normCodigoAgente(a.codigo)));
+    filasA.filter(r => r.tipo === 'coinciden' || r.tipo === 'difieren').forEach(r => {
+      const c = _normCodigoAgente(r.codigo);
+      const reg = r.reg || porCod.get(c);
+      if (!reg) return;
+      if (reg.estado === 'baja' || bajas.has(c)) { info.bajaExcel.push({ codigo: r.codigo, area: A }); return; }
+      const needPersonal = _normAreaComparar(reg.area) !== _normAreaComparar(A);
+      const needTabla = !!doc.existe && !enTabla.has(c);
+      if (!needPersonal && !needTabla) return;
+      auto.push({ area: A, codigo: reg.codigo || r.codigo, nombre: `${reg.apellidos || ''} ${reg.nombres || ''}`.trim(), grado: reg.grado || '', reg, needPersonal, needTabla, traerDe: [], nota: '' });
+    });
+    (doc.agentes || []).forEach(a => {
+      const c = _normCodigoAgente(a.codigo);
+      if (!c || enExcel.has(c)) return;
+      if (a.trasladadoA && sanitizarNombreArea(a.trasladadoA) !== sanitizarNombreArea(A)) return;   // traslado del mes: correcto
+      const p = porCod.get(c);
+      noExcel.push({ area: A, codigo: a.codigo, nombre: (a.apellidosNombres || (p ? `${p.apellidos || ''} ${p.nombres || ''}` : '')).trim(), grado: a.grado || (p && p.grado) || '',
+                     reg: p || null, enTabla: true, baja: bajas.has(c) });
+    });
+    (personal || []).forEach(p => {
+      const c = _normCodigoAgente(p.codigo || p.id);
+      if (!c || bajas.has(c) || enExcel.has(c) || enTabla.has(c)) return;
+      if (_normAreaComparar(p.area) !== claveEx) return;
+      noExcel.push({ area: A, codigo: p.codigo || p.id, nombre: `${p.apellidos || ''} ${p.nombres || ''}`.trim(), grado: p.grado || '', reg: p, enTabla: false, baja: false });
+    });
+  });
+  return { auto, noExcel, info };
+}
+
+/* Resuelve de dónde se trae cada agente que falta en la tabla (ubic = resultado de ubicarAgentesEnMes). */
+function _cexcAplicarUbic(auto, ubic) {
+  const out = [];
+  auto.forEach(it => {
+    if (it.needTabla) {
+      const c = _normCodigoAgente(it.codigo);
+      const otras = ((ubic && ubic.get(c)) || []).filter(a => sanitizarNombreArea(a) !== sanitizarNombreArea(it.area));
+      const cerr = ubic ? ubic.cerrados.some(y => _normCodigoAgente(y.codigo) === c) : false;
+      if (otras.length) it.traerDe = otras;
+      else if (cerr) { it.needTabla = false; it.nota = 'Figura en un área con el mes cerrado: no se mueve su tabla'; }
+    }
+    if (it.needTabla || it.needPersonal) out.push(it);
+  });
+  return out;
+}
+
+async function _cexcConstruir(nombresExcel) {
+  _efec.periodo = obtenerFechaParts().periodo;
+  _efecAreaCerradaCache.clear();
+  const catalogo = Array.from(new Set(await obtenerAreasNovedades()));
+  const oficial = new Map();
+  catalogo.forEach(a => oficial.set(_normAreaComparar(a), a));
+  const base = await _efecCargarBase(false);
+  const areas = [];
+  for (const nombre of nombresExcel) {
+    const claveEx = _normAreaComparar(nombre);
+    const A = oficial.get(claveEx) || sanitizarNombreArea(nombre);
+    const doc = { existe: false, cerrado: false, agentes: [] };
+    const s = await window._fb.getDoc(window._fb.doc(db, 'novedades', A, _efec.periodo, 'datos'));
+    if (s.exists()) { const d = s.data(); doc.existe = true; doc.cerrado = d.estado === 'cerrado'; doc.agentes = d.agentes || []; }
+    areas.push({ area: A, claveEx, doc });
+  }
+  const plan = _cexcPlanificar({ areas, filas: comparacionAreas.filas, personal: base.personal, bajas: base.bajas });
+  const codigos = plan.auto.filter(i => i.needTabla).map(i => i.codigo);
+  const ubic = codigos.length ? await ubicarAgentesEnMes(codigos, _efec.periodo) : null;
+  plan.auto = _cexcAplicarUbic(plan.auto, ubic);
+  plan.periodo = _efec.periodo;
+  plan.areas = areas.map(a => a.area);
+  plan.catalogo = catalogo.sort((a, b) => a.localeCompare(b, 'es'));
+  return plan;
+}
+
+async function abrirCorreccionExcel() {
+  if (!esAdmin()) { toast('❌ Esta función es exclusiva del administrador', 'err'); return; }
+  if (!comparacionAreas) { toast('Primero compare un Excel', 'err'); return; }
+  const marcadas = comparacionAreas.resumen.map(r => r.area).filter(a => !comparacionAreasDesmarcadas.has(a));
+  if (!marcadas.length) { toast('Marque en el resumen al menos un área a corregir', 'err'); return; }
+  if (_efec.ocupado) return;
+  _efec.ocupado = true;
+  try {
+    toast('⏳ Preparando la vista previa…', 'ok');
+    _cexc = await _cexcConstruir(marcadas);
+    _cexcPintar();
+    $('modal-corr-excel').style.display = 'flex';
+  } catch (e) {
+    console.error(e);
+    toast('❌ No se pudo preparar la corrección: ' + (e.message || e), 'err');
+  } finally { _efec.ocupado = false; }
+}
+
+function cerrarModalCorrExcel() { $('modal-corr-excel').style.display = 'none'; _cexc = null; }
+
+function _cexcPintar() {
+  const p = _cexc; if (!p) return;
+  const chip = (t, c) => `<span style="background:${c}22;color:${c};border:1px solid ${c}55;border-radius:999px;padding:2px 10px;font-size:11px;font-weight:700;">${t}</span>`;
+  $('cexc-sub').textContent = `Mes ${p.periodo} · ${p.areas.length} área(s) · el Excel manda`;
+  const accionesAuto = it => [
+    it.needTabla ? (it.traerDe.length ? `Traer desde <strong>${mantEsc(it.traerDe.join(', '))}</strong> con sus novedades` : 'Agregar a la tabla con novedades en blanco') : '',
+    it.needPersonal ? `Corregir Personal: ${mantEsc(it.reg.area || '(sin área)')} → <strong>${mantEsc(it.area)}</strong>` : '',
+    it.nota ? `<span style="color:#b45309;">${mantEsc(it.nota)}</span>` : ''
+  ].filter(Boolean).join('<br>');
+  const auto = p.auto.length ? `
+    <div style="font-weight:700;font-size:13px;margin:6px 0;color:#16a34a;">1) Cambios automáticos (${p.auto.length})
+      <label style="font-size:11px;font-weight:600;color:var(--txt2);margin-left:10px;"><input type="checkbox" checked onchange="document.querySelectorAll('.cexc-auto').forEach(c => c.checked = this.checked)"> marcar todos</label></div>
+    <table class="llm-tabla" style="width:100%;"><thead><tr><th style="width:30px;"></th><th>Área</th><th>Código</th><th>Apellidos y nombres</th><th>Qué se hará</th></tr></thead><tbody>
+      ${p.auto.map((it, i) => `<tr><td><input type="checkbox" class="cexc-auto" data-i="${i}" checked></td><td>${mantEsc(it.area)}</td><td>${mantEsc(it.codigo)}</td><td>${mantEsc(it.nombre)}</td><td style="font-size:11px;">${accionesAuto(it)}</td></tr>`).join('')}
+    </tbody></table>`
+    : '<div style="font-size:12px;color:#16a34a;margin:6px 0;">✔ 1) Nada que agregar ni corregir: todos los del Excel ya están bien.</div>';
+  const noEx = p.noExcel.length ? `
+    <div style="font-weight:700;font-size:13px;margin:16px 0 6px;color:#7c3aed;">2) No están en el Excel (${p.noExcel.length}) — usted decide por fila</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+      <span style="font-size:12px;color:var(--txt2);">Área de destino para «Mover»:</span>
+      <div style="min-width:260px;"><select id="cexc-destino" class="filtro-input" style="width:100%;"></select></div>
+    </div>
+    <table class="llm-tabla" style="width:100%;"><thead><tr><th>Área</th><th>Código</th><th>Apellidos y nombres</th><th>Dónde figura</th><th>Acción</th></tr></thead><tbody>
+      ${p.noExcel.map((it, i) => `<tr><td>${mantEsc(it.area)}</td><td>${mantEsc(it.codigo)}</td><td>${mantEsc(it.nombre)}</td>
+        <td style="font-size:11px;">${it.enTabla ? 'En la tabla' : 'Solo en Personal'}${it.baja ? ' · dado de baja' : ''}</td>
+        <td><select class="cexc-acc filtro-input" data-i="${i}">
+          <option value="nada">— No hacer nada —</option>
+          ${it.enTabla ? '<option value="quitar">Quitar de la tabla</option>' : ''}
+          ${it.baja ? '' : '<option value="mover">Mover a otra área (corrige Personal)</option>'}
+        </select></td></tr>`).join('')}
+    </tbody></table>`
+    : '<div style="font-size:12px;color:#16a34a;margin:16px 0 6px;">✔ 2) Nadie sobra: todos los de la tabla y de Personal están en el Excel.</div>';
+  const li = (arr, f) => arr.length ? `<li>${arr.length} ${f}</li>` : '';
+  const infoHtml = `<ul style="font-size:12px;color:var(--txt2);margin:6px 0 0 18px;">
+    ${li(p.info.soloExcel, `código(s) del Excel no existen en Personal (no se pueden agregar): ${mantEsc(p.info.soloExcel.slice(0, 15).map(x => x.codigo).join(', '))}${p.info.soloExcel.length > 15 ? '…' : ''}`)}
+    ${li(p.info.bajaExcel, `del Excel están dados de baja (se omiten): ${mantEsc(p.info.bajaExcel.slice(0, 15).map(x => x.codigo).join(', '))}`)}
+    ${li(p.info.sinTabla, `área(s) sin tabla este mes (solo se corrige Personal; la tabla se arma sola al abrirla): ${mantEsc(p.info.sinTabla.join(', '))}`)}
+    ${li(p.info.cerradas, `área(s) con el mes CERRADO (no se tocan): ${mantEsc(p.info.cerradas.join(', '))}`)}
+  </ul>`;
+  $('cexc-cuerpo').innerHTML = auto + noEx +
+    `<div style="font-weight:700;font-size:13px;margin:16px 0 0;color:#6b7280;">3) Avisos</div>` + (infoHtml.includes('<li>') ? infoHtml : '<div style="font-size:12px;color:var(--txt2);">Sin avisos.</div>');
+  const dest = $('cexc-destino');
+  if (dest) {
+    dest.innerHTML = '<option value="">— Seleccione un área —</option>' + p.catalogo.map(a => `<option value="${mantEsc(a)}">${mantEsc(a)}</option>`).join('');
+    try { hacerSelectBuscable(dest); } catch (e) {}
+  }
+  $('cexc-btn-aplicar').disabled = !(p.auto.length || p.noExcel.length);
+}
+
+async function aplicarCorreccionExcel() {
+  if (!esAdmin()) { toast('❌ Solo el administrador', 'err'); return; }
+  const p = _cexc; if (!p || _efec.ocupado) return;
+  const auto = [...document.querySelectorAll('.cexc-auto:checked')].map(c => p.auto[+c.dataset.i]).filter(Boolean);
+  const acciones = [...document.querySelectorAll('.cexc-acc')].map(s => ({ it: p.noExcel[+s.dataset.i], a: s.value })).filter(x => x.it && x.a !== 'nada');
+  const quitar = acciones.filter(x => x.a === 'quitar').map(x => x.it);
+  const mover = acciones.filter(x => x.a === 'mover').map(x => x.it);
+  if (!auto.length && !quitar.length && !mover.length) { toast('No hay nada marcado para aplicar', 'err'); return; }
+  const destino = mover.length ? ($('cexc-destino') ? $('cexc-destino').value : '') : '';
+  if (mover.length && !destino) { toast('Elija el área de destino para los que va a mover', 'err'); return; }
+  const destS = destino ? sanitizarNombreArea(destino) : '';
+  if (mover.some(x => sanitizarNombreArea(x.area) === destS)) { toast('El destino no puede ser la misma área de origen', 'err'); return; }
+  _efec.ocupado = true;
+  try {
+    _efec.periodo = p.periodo;
+    let destinoConTabla = false;
+    if (destS) {
+      if (await _efecAreaCerrada(destS)) { toast(`❌ El mes ${p.periodo} de «${destS}» está cerrado: no se puede mover gente ahí`, 'err'); return; }
+      const sd = await window._fb.getDoc(window._fb.doc(db, 'novedades', destS, p.periodo, 'datos'));
+      destinoConTabla = sd.exists();
+    }
+    const cuentaTabla = auto.filter(i => i.needTabla).length, cuentaPers = auto.filter(i => i.needPersonal).length;
+    if (!(await confirmarAccion(
+      `Se aplicará en ${p.periodo}:\n\n` +
+      `· ${cuentaTabla} agente(s) agregados/traídos a la tabla de su área (con sus novedades si figuraban en otra)\n` +
+      `· ${cuentaPers + mover.length} cambio(s) de área en la Base de Personal\n` +
+      `· ${quitar.length} agente(s) quitados de la tabla (sus novedades quedan respaldadas en la auditoría)\n` +
+      `· ${mover.length} agente(s) movidos a «${destS || '—'}»${mover.length && !destinoConTabla ? ' (ese destino aún no tiene tabla este mes: solo se corrige Personal)' : ''}\n\n` +
+      'Los meses anteriores y los meses cerrados no se tocan. ¿Confirma?', 'Corregir efectivos con el Excel'))) return;
+
+    // 1) Quitar de la tabla (agrupado por área; respalda las novedades en la auditoría)
+    const respaldo = {};
+    const porAreaQuitar = new Map();
+    quitar.forEach(x => { if (!porAreaQuitar.has(x.area)) porAreaQuitar.set(x.area, []); porAreaQuitar.get(x.area).push(x); });
+    for (const [area, lista] of porAreaQuitar.entries()) {
+      const ref = window._fb.doc(db, 'novedades', area, p.periodo, 'datos');
+      const s = await window._fb.getDoc(ref);
+      if (!s.exists() || s.data().estado === 'cerrado') continue;
+      const cods = new Set(lista.map(x => _normCodigoAgente(x.codigo)));
+      const antes = s.data().agentes || [];
+      antes.forEach(a => { if (cods.has(_normCodigoAgente(a.codigo)) && Object.keys(a.novedadesPorDia || {}).length && Object.keys(respaldo).length < 40) respaldo[a.codigo] = { area, dias: a.novedadesPorDia, obs: a.observaciones || '' }; });
+      await window._fb.updateDoc(ref, { agentes: antes.filter(a => !cods.has(_normCodigoAgente(a.codigo))), ultimaModificacion: new Date() });
+    }
+    // 2) Movimientos de tabla (traer/agregar a su área + mover a otra) en una sola pasada
+    const cambios = [];
+    auto.filter(i => i.needTabla).forEach(i => {
+      const dat = { codigo: i.codigo, grado: i.grado, apellidos: i.reg.apellidos || '', nombres: i.reg.nombres || '', nombre: i.nombre };
+      if (i.traerDe.length) i.traerDe.forEach(b => cambios.push({ ...dat, areaAnterior: b, areaNueva: i.area }));
+      else cambios.push({ ...dat, areaAnterior: '', areaNueva: i.area });
+    });
+    if (destinoConTabla) {
+      mover.filter(x => x.enTabla).forEach(x => cambios.push({
+        codigo: x.codigo, grado: x.grado, apellidos: (x.reg && x.reg.apellidos) || '', nombres: (x.reg && x.reg.nombres) || '', nombre: x.nombre,
+        areaAnterior: x.area, areaNueva: destS }));
+    }
+    const res = cambios.length ? await aplicarCortesDeArea(cambios, 1, p.periodo) : { procesados: 0 };
+    // 3) Base de Personal
+    const cambiosPersonal = [
+      ...auto.filter(i => i.needPersonal).map(i => ({ id: i.reg.id, area: i.area })),
+      ...mover.filter(x => x.reg).map(x => ({ id: x.reg.id, area: destS }))
+    ];
+    for (const c of cambiosPersonal) {
+      await window._fb.setDoc(window._fb.doc(db, 'personal', c.id), { area: c.area, ultimaActualizacion: new Date() }, { merge: true });
+    }
+    if (cambiosPersonal.length) invalidarCacheColeccion('personal');
+    // 4) Auditoría (una entrada por área afectada)
+    const areasTocadas = new Set([...auto.map(i => i.area), ...quitar.map(x => x.area), ...mover.map(x => x.area)]);
+    for (const A of areasTocadas) {
+      try {
+        await registrarEnAuditoria('corregir_efectivos_excel', A, usuario.email, null, p.periodo, {
+          agregadosOTraidos: auto.filter(i => i.area === A && i.needTabla).map(i => i.codigo).slice(0, 60),
+          personalCorregido: auto.filter(i => i.area === A && i.needPersonal).map(i => i.codigo).slice(0, 60),
+          quitados: quitar.filter(x => x.area === A).map(x => x.codigo).slice(0, 60),
+          movidos: mover.filter(x => x.area === A).map(x => x.codigo).slice(0, 60), destinoMovidos: destS,
+          respaldoNovedades: Object.fromEntries(Object.entries(respaldo).filter(([, v]) => v.area === A))
+        }, `Corregir efectivos con Excel en ${A} (${p.periodo}): +${auto.filter(i => i.area === A && i.needTabla).length} a la tabla, ` +
+           `${auto.filter(i => i.area === A && i.needPersonal).length} Personal corregido, −${quitar.filter(x => x.area === A).length} quitados, ${mover.filter(x => x.area === A).length} movidos`);
+      } catch (e) { console.warn('Auditoría:', e); }
+    }
+    toast(`✅ Efectivos corregidos: ${cuentaTabla} a la tabla · ${cuentaPers + mover.length} en Personal · ${quitar.length} quitados · ${mover.length} movidos`, 'ok');
+    cerrarModalCorrExcel();
+    if (areaActual && [...areasTocadas].some(a => sanitizarNombreArea(a) === sanitizarNombreArea(areaActual))) { try { cargarNovedadesActuales(); } catch (e) {} }
+    _efec.ocupado = false;
+    try { await compararAreasConExcel(); } catch (e) {}   // refresca el resultado con el mismo archivo
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error: ' + (e.message || e), 'err');
+  } finally { _efec.ocupado = false; }
 }
 
 function descargarCodigosNoEncontrados() {
@@ -12498,6 +12762,7 @@ const ACCIONES_AUDITORIA = [
     { v: 'corregir_efectivos_mover',      l: 'Corregir efectivos: mover agentes' },
     { v: 'corregir_efectivos_quitar',     l: 'Corregir efectivos: quitar de la tabla' },
     { v: 'corregir_efectivos_agregar',    l: 'Corregir efectivos: agregar agentes' },
+    { v: 'corregir_efectivos_excel',      l: 'Corregir efectivos con Excel' },
     { v: 'actualizar_areas_personal',     l: 'Actualizar áreas desde Excel' },
   ]},
   { grupo: 'Áreas', items: [
@@ -16217,6 +16482,10 @@ window.efectivosTab                 = efectivosTab;
 window.efectivosComparar            = efectivosComparar;
 window.efectivosMarcarTodos         = efectivosMarcarTodos;
 window.efectivosFiltrarTabla        = efectivosFiltrarTabla;
+window.toggleComparacionArea        = toggleComparacionArea;
+window.abrirCorreccionExcel         = abrirCorreccionExcel;
+window.cerrarModalCorrExcel         = cerrarModalCorrExcel;
+window.aplicarCorreccionExcel       = aplicarCorreccionExcel;
 window.efectivosMoverAlAreaDePersonal = efectivosMoverAlAreaDePersonal;
 window.efectivosMoverAOtraArea      = efectivosMoverAOtraArea;
 window.efectivosQuitar              = efectivosQuitar;
