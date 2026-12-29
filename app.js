@@ -2398,7 +2398,9 @@ function renderizarTablaNovedades(diaHoy) {
   }
   const btnLlenarMes = $('btn-llenar-mes-admin');
   if (btnLlenarMes) btnLlenarMes.style.display = esAdmin() ? 'inline-flex' : 'none';
-  
+  const btnEfectivos = $('btn-corregir-efectivos');
+  if (btnEfectivos) btnEfectivos.style.display = esAdmin() ? 'inline-flex' : 'none';
+
   // Limpiar cabecera (mantener primeras 5 columnas)
   const colsFijas = 4;
   while (thead.children.length > colsFijas) {
@@ -2982,6 +2984,445 @@ async function combinarDuplicadosArea() {
     console.error(e);
     toast('❌ Error: ' + e.message, 'err');
   }
+}
+
+/* ═════════════════════════════════════════
+   CORREGIR EFECTIVOS (solo administrador, solo el mes en curso)
+   Compara la tabla de Novedades de un área contra la Base de Personal:
+     · SOBRAN: figuran en la tabla pero Personal dice otra área (o no existe / está de baja).
+     · FALTAN: Personal dice que son del área pero no figuran en su tabla.
+   Los traslados legítimos (marca trasladadoA) no se consideran error.
+   Se puede mover (con sus novedades), quitar, agregar/traer, o agregar por código.
+   Nunca toca meses cerrados (informe generado). Todo queda en auditoría.
+═════════════════════════════════════════ */
+let _efec = { area: '', periodo: '', personal: [], bajas: new Set(), res: null, ubic: null, cerrado: false, tab: 'area', ocupado: false };
+
+/* Cálculo puro: compara la tabla del área contra Personal. */
+function _efecCalcular(area, agentesTabla, personalLista, bajas) {
+  const areaS = sanitizarNombreArea(area);
+  const porCod = new Map();
+  (personalLista || []).forEach(p => { const c = _normCodigoAgente(p.codigo || p.id); if (c) porCod.set(c, p); });
+  const enTabla = new Set();
+  const sobran = [];
+  let coinciden = 0, traslados = 0;
+  (agentesTabla || []).forEach(a => {
+    const c = _normCodigoAgente(a.codigo);
+    if (!c) return;
+    enTabla.add(c);
+    const p = porCod.get(c);
+    const nombre = (a.apellidosNombres || (p ? `${p.apellidos || ''} ${p.nombres || ''}` : '')).trim();
+    const base = { codigo: a.codigo, grado: a.grado || (p && p.grado) || '', nombre, agente: a, personal: p || null };
+    if (a.trasladadoA && sanitizarNombreArea(a.trasladadoA) !== areaS) { traslados++; return; }
+    if (bajas.has(c)) { sobran.push({ ...base, motivo: 'baja', areaPersonal: (p && p.area) || '' }); return; }
+    if (!p) { sobran.push({ ...base, motivo: 'sinPersonal', areaPersonal: '' }); return; }
+    if (sanitizarNombreArea(p.area || '') !== areaS) { sobran.push({ ...base, motivo: 'otraArea', areaPersonal: p.area || '' }); return; }
+    coinciden++;
+  });
+  const faltan = [];
+  (personalLista || []).forEach(p => {
+    const c = _normCodigoAgente(p.codigo || p.id);
+    if (!c || bajas.has(c) || enTabla.has(c)) return;
+    if (sanitizarNombreArea(p.area || '') === areaS) {
+      faltan.push({ codigo: p.codigo || p.id, grado: p.grado || '', nombre: `${p.apellidos || ''} ${p.nombres || ''}`.trim(), personal: p });
+    }
+  });
+  return { sobran, faltan, coinciden, traslados, total: (agentesTabla || []).length };
+}
+
+async function _efecCargarBase(forzar) {
+  const snap = await leerColeccionCacheada('personal', !!forzar);
+  const personal = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.estado !== 'baja');
+  const bajas = await codigosDeBajaSet();
+  return { personal, bajas };
+}
+
+const _efecAreaCerradaCache = new Map();
+async function _efecAreaCerrada(area) {
+  const k = sanitizarNombreArea(area);
+  if (_efecAreaCerradaCache.has(k)) return _efecAreaCerradaCache.get(k);
+  let cerrada = false;
+  try {
+    const s = await window._fb.getDoc(window._fb.doc(db, 'novedades', k, _efec.periodo, 'datos'));
+    cerrada = s.exists() && s.data().estado === 'cerrado';
+  } catch (e) { console.warn('No se pudo verificar el cierre de', k, e); }
+  _efecAreaCerradaCache.set(k, cerrada);
+  return cerrada;
+}
+
+async function abrirModalEfectivos() {
+  if (!esAdmin()) { toast('❌ Esta función es exclusiva del administrador', 'err'); return; }
+  _efec.periodo = obtenerFechaParts().periodo;
+  _efecAreaCerradaCache.clear();
+  $('efec-sub').textContent = `Mes ${_efec.periodo} · solo el mes en curso · se compara la tabla de Novedades contra la Base de Personal`;
+  try {
+    const areas = Array.from(new Set(await obtenerAreasNovedades())).sort((a, b) => a.localeCompare(b, 'es'));
+    const opts = '<option value="">— Seleccione un área —</option>' + areas.map(a => `<option value="${mantEsc(a)}">${mantEsc(a)}</option>`).join('');
+    ['efec-area', 'efec-destino'].forEach(id => {
+      const sel = $(id);
+      sel.innerHTML = opts;
+      try { hacerSelectBuscable(sel); } catch (e) {}
+    });
+    $('efec-area').value = areaActual && areas.includes(areaActual) ? areaActual : '';
+    $('efec-destino').value = '';
+    $('efec-area').dispatchEvent(new Event('change'));   // refresca el cuadro buscable (y compara)
+  } catch (e) { console.warn('Áreas para corregir efectivos:', e); }
+  $('efec-codigos').value = '';
+  $('efec-excel-info').textContent = '';
+  $('efec-gen-cuerpo').innerHTML = '';
+  $('efec-gen-estado').textContent = '';
+  efectivosTab('area');
+  $('modal-efectivos').style.display = 'flex';
+}
+
+function cerrarModalEfectivos() { $('modal-efectivos').style.display = 'none'; }
+
+function efectivosTab(t) {
+  _efec.tab = t;
+  $('efec-panel-area').style.display = t === 'area' ? 'block' : 'none';
+  $('efec-panel-general').style.display = t === 'general' ? 'block' : 'none';
+  $('efec-tab-area').className = 'btn-acc' + (t === 'area' ? ' btn-acc-blue' : '');
+  $('efec-tab-general').className = 'btn-acc' + (t === 'general' ? ' btn-acc-blue' : '');
+}
+
+async function efectivosComparar(forzar) {
+  const area = $('efec-area').value;
+  _efec.area = area;
+  _efec.res = null; _efec.ubic = null; _efec.cerrado = false;
+  $('efec-acciones').style.display = 'none';
+  if (!area) { $('efec-resumen').innerHTML = ''; $('efec-cuerpo').innerHTML = '<div style="color:var(--txt2);font-size:12px;">Elija un área para compararla con la Base de Personal.</div>'; return; }
+  $('efec-resumen').innerHTML = '';
+  $('efec-cuerpo').innerHTML = '<div style="color:var(--txt2);font-size:12px;">⏳ Comparando…</div>';
+  try {
+    const snap = await window._fb.getDoc(window._fb.doc(db, 'novedades', area, _efec.periodo, 'datos'));
+    if (_efec.area !== area) return;   // el usuario cambió de área mientras tanto
+    if (!snap.exists()) {
+      $('efec-cuerpo').innerHTML = `<div style="color:var(--txt2);font-size:12px;">«${mantEsc(area)}» todavía no tiene tabla en ${_efec.periodo}. Se crea cuando alguien abre esa área.</div>`;
+      return;
+    }
+    const d = snap.data();
+    _efec.cerrado = d.estado === 'cerrado';
+    const base = await _efecCargarBase(forzar);
+    _efec.personal = base.personal; _efec.bajas = base.bajas;
+    const res = _efecCalcular(area, d.agentes || [], base.personal, base.bajas);
+    _efec.res = res;
+    if (res.faltan.length && !_efec.cerrado) {
+      _efec.ubic = await ubicarAgentesEnMes(res.faltan.map(f => f.codigo), _efec.periodo);
+    }
+    _efecPintar();
+  } catch (e) {
+    console.error(e);
+    $('efec-cuerpo').innerHTML = `<div style="color:#b42318;font-size:12px;">❌ No se pudo comparar: ${mantEsc(e.message || e)}</div>`;
+  }
+}
+
+function _efecPintar() {
+  const r = _efec.res; if (!r) return;
+  const chip = (t, c) => `<span style="background:${c}22;color:${c};border:1px solid ${c}55;border-radius:999px;padding:2px 10px;font-size:11px;font-weight:700;">${t}</span>`;
+  $('efec-resumen').innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+    ${chip(r.total + ' en la tabla', '#2563eb')}${chip(r.coinciden + ' coinciden', '#16a34a')}
+    ${chip(r.sobran.length + ' sobran', r.sobran.length ? '#dc2626' : '#16a34a')}
+    ${chip(r.faltan.length + ' faltan', r.faltan.length ? '#d97706' : '#16a34a')}
+    ${r.traslados ? chip(r.traslados + ' traslado(s) del mes (correctos)', '#6b7280') : ''}
+    ${_efec.cerrado ? chip('🔒 mes cerrado: solo lectura', '#dc2626') : ''}</div>`;
+  const motivo = s => ({
+    otraArea: `Personal dice: <strong>${mantEsc(s.areaPersonal)}</strong>`,
+    sinPersonal: 'No existe en Personal',
+    baja: 'Está dado de baja'
+  })[s.motivo];
+  const filaS = s => `<tr><td><input type="checkbox" class="efec-chk" data-g="s" data-c="${mantEsc(_normCodigoAgente(s.codigo))}"></td>
+      <td>${mantEsc(s.codigo)}</td><td>${mantEsc(s.grado)}</td><td>${mantEsc(s.nombre)}</td>
+      <td style="font-size:11px;">${motivo(s)}</td></tr>`;
+  const filaF = f => {
+    const c = _normCodigoAgente(f.codigo);
+    const otras = (_efec.ubic && _efec.ubic.get(c)) || [];
+    const cerr = _efec.ubic ? _efec.ubic.cerrados.filter(x => _normCodigoAgente(x.codigo) === c).map(x => x.area) : [];
+    const donde = otras.length ? `Figura en: <strong>${mantEsc(otras.join(', '))}</strong> (se trae con sus novedades)`
+      : cerr.length ? `🔒 Figura en ${mantEsc(cerr.join(', '))} (mes cerrado: no se puede mover)`
+      : 'No figura en ninguna tabla (se agrega con novedades en blanco)';
+    return `<tr><td><input type="checkbox" class="efec-chk" data-g="f" data-c="${mantEsc(c)}" ${cerr.length && !otras.length ? 'disabled' : ''}></td>
+      <td>${mantEsc(f.codigo)}</td><td>${mantEsc(f.grado)}</td><td>${mantEsc(f.nombre)}</td><td style="font-size:11px;">${donde}</td></tr>`;
+  };
+  const tabla = (titulo, color, filas, g) => `
+    <div style="margin:10px 0 4px;font-weight:700;font-size:13px;color:${color};display:flex;gap:10px;align-items:center;">
+      ${titulo}
+      ${filas.length && !_efec.cerrado ? `<label style="font-size:11px;font-weight:600;color:var(--txt2);"><input type="checkbox" onchange="efectivosMarcarTodos('${g}', this.checked)"> marcar todos</label>` : ''}
+    </div>
+    ${filas.length ? `<table class="llm-tabla" style="width:100%;"><thead><tr><th style="width:30px;"></th><th>Código</th><th>Grado</th><th>Apellidos y nombres</th><th>Detalle</th></tr></thead><tbody>${filas.join('')}</tbody></table>` : '<div style="font-size:12px;color:#16a34a;">✔ Ninguno</div>'}`;
+  $('efec-cuerpo').innerHTML =
+    tabla('Sobran en la tabla', '#dc2626', r.sobran.map(filaS), 's') +
+    tabla('Faltan en la tabla', '#d97706', r.faltan.map(filaF), 'f');
+  $('efec-acciones').style.display = (!_efec.cerrado && (r.sobran.length || r.faltan.length)) ? 'block' : 'none';
+}
+
+function efectivosMarcarTodos(g, v) {
+  document.querySelectorAll(`.efec-chk[data-g="${g}"]:not(:disabled)`).forEach(c => { c.checked = v; });
+}
+
+function _efecMarcados(g) {
+  const cods = new Set([...document.querySelectorAll(`.efec-chk[data-g="${g}"]:checked`)].map(c => c.dataset.c));
+  const lista = g === 's' ? _efec.res.sobran : _efec.res.faltan;
+  return lista.filter(x => cods.has(_normCodigoAgente(x.codigo)));
+}
+
+function _efecDatosCambio(x, areaAnterior, areaNueva) {
+  const p = x.personal || {};
+  return { codigo: x.codigo, grado: x.grado || p.grado || '', apellidos: p.apellidos || '', nombres: p.nombres || '', nombre: x.nombre,
+           areaAnterior, areaNueva };
+}
+
+async function _efecEjecutar(fn) {
+  if (_efec.ocupado) return;
+  _efec.ocupado = true;
+  try { await fn(); } catch (e) { console.error(e); toast('❌ Error: ' + (e.message || e), 'err'); }
+  finally { _efec.ocupado = false; }
+}
+
+async function _efecTerminar(accion, detalles, descripcion) {
+  try { await registrarEnAuditoria(accion, _efec.area, usuario.email, null, _efec.periodo, detalles, descripcion); }
+  catch (e) { console.warn('Auditoría:', e); }
+  $('efec-gen-cuerpo').innerHTML = ''; $('efec-gen-estado').textContent = '';   // el resumen general ya no vale
+  if (sanitizarNombreArea(_efec.area) === sanitizarNombreArea(areaActual || '')) { try { cargarNovedadesActuales(); } catch (e) {} }
+  await efectivosComparar(true);
+}
+
+const _efecLista = (arr, n = 12) => arr.slice(0, n).map(x => `· ${x.codigo} — ${x.nombre}`).join('\n') + (arr.length > n ? `\n…y ${arr.length - n} más.` : '');
+
+/* Mover los marcados de «sobran» a un área destino, con sus novedades. corregirPersonal = también cambia su área en Personal. */
+async function _efecMover(marcados, destino, corregirPersonal) {
+  const destS = sanitizarNombreArea(destino);
+  if (!destS || destS === sanitizarNombreArea(_efec.area)) { toast('Elija un área distinta', 'err'); return; }
+  if (await _efecAreaCerrada(destS)) { toast(`❌ El mes ${_efec.periodo} de «${destS}» ya está cerrado: no se puede agregar gente ahí`, 'err'); return; }
+  const mover = marcados.filter(x => x.motivo !== 'baja');
+  if (!mover.length) { toast('Los dados de baja no se mueven: solo se pueden quitar de la tabla', 'err'); return; }
+  if (!(await confirmarAccion(
+    `¿Mover ${mover.length} agente(s) de «${_efec.area}» a «${destS}»?\n\n${_efecLista(mover)}\n\nPasan COMPLETOS (con sus novedades y observación) en ${_efec.periodo}.` +
+    (corregirPersonal ? '\nTambién se corrige su área en la Base de Personal.' : '') + '\nLos meses anteriores no se tocan.',
+    'Corregir efectivos'))) return;
+  await _efecEjecutar(async () => {
+    const res = await aplicarCortesDeArea(mover.map(x => _efecDatosCambio(x, _efec.area, destS)), 1, _efec.periodo);
+    if (corregirPersonal) {
+      const conPersonal = mover.filter(x => x.personal);
+      for (const x of conPersonal) {
+        await window._fb.setDoc(window._fb.doc(db, 'personal', x.personal.id), { area: destS, ultimaActualizacion: new Date() }, { merge: true });
+      }
+      invalidarCacheColeccion('personal');
+    }
+    toast(`✅ ${res.procesados} agente(s) movidos a «${destS}»`, 'ok');
+    await _efecTerminar('corregir_efectivos_mover', { destino: destS, codigos: mover.map(x => x.codigo).slice(0, 60), cantidad: mover.length, corrigioPersonal: !!corregirPersonal },
+      `Corregir efectivos: ${mover.length} agente(s) de ${_efec.area} → ${destS} (${_efec.periodo})`);
+  });
+}
+
+async function efectivosMoverAlAreaDePersonal() {
+  const m = _efecMarcados('s').filter(x => x.motivo === 'otraArea');
+  if (!m.length) { toast('Marque agentes de «Sobran» que tengan otra área en Personal', 'err'); return; }
+  const grupos = new Map();
+  m.forEach(x => { const d = sanitizarNombreArea(x.areaPersonal); if (!grupos.has(d)) grupos.set(d, []); grupos.get(d).push(x); });
+  if (grupos.size > 1) {
+    // Cada grupo va a su destino; se pide una sola confirmación general
+    const resumen = [...grupos.entries()].map(([d, l]) => `· ${l.length} → ${d}`).join('\n');
+    if (!(await confirmarAccion(`Se moverán ${m.length} agente(s) de «${_efec.area}» a su área según Personal, con sus novedades de ${_efec.periodo}:\n\n${resumen}\n\n¿Confirma?`, 'Corregir efectivos'))) return;
+    await _efecEjecutar(async () => {
+      let hechos = 0;
+      const omitidos = [];
+      const cambios = [];
+      for (const [d, l] of grupos.entries()) {
+        if (await _efecAreaCerrada(d)) { omitidos.push(`${d} (mes cerrado)`); continue; }
+        l.forEach(x => cambios.push(_efecDatosCambio(x, _efec.area, d)));
+      }
+      if (cambios.length) hechos = (await aplicarCortesDeArea(cambios, 1, _efec.periodo)).procesados;
+      toast(`✅ ${hechos} agente(s) movidos${omitidos.length ? ' · omitidos: ' + omitidos.join(', ') : ''}`, omitidos.length ? 'err' : 'ok');
+      await _efecTerminar('corregir_efectivos_mover', { codigos: cambios.map(c => c.codigo).slice(0, 60), cantidad: cambios.length, omitidos },
+        `Corregir efectivos: ${cambios.length} agente(s) de ${_efec.area} a su área según Personal (${_efec.periodo})`);
+    });
+    return;
+  }
+  const [dest] = [...grupos.keys()];
+  await _efecMover(m, dest, false);
+}
+
+async function efectivosMoverAOtraArea() {
+  const m = _efecMarcados('s');
+  if (!m.length) { toast('Marque agentes de «Sobran»', 'err'); return; }
+  const dest = $('efec-destino').value;
+  if (!dest) { toast('Elija el área de destino', 'err'); return; }
+  await _efecMover(m, dest, true);
+}
+
+async function efectivosQuitar() {
+  const m = _efecMarcados('s');
+  if (!m.length) { toast('Marque agentes de «Sobran»', 'err'); return; }
+  const contarDias = x => Object.values((x.agente && x.agente.novedadesPorDia) || {}).filter(v => v && String(v).trim()).length;
+  const conDatos = m.filter(x => contarDias(x) > 0);
+  if (!(await confirmarAccion(
+    `¿Quitar ${m.length} agente(s) de la tabla de «${_efec.area}» (${_efec.periodo})?\n\n${_efecLista(m)}\n\n` +
+    (conDatos.length ? `⚠️ ${conDatos.length} de ellos tienen novedades cargadas que SE PERDERÁN en esta área (quedan guardadas en el registro de auditoría). Si son del área equivocada, mejor use «Mover».` : 'No tienen novedades cargadas.') +
+    '\n\nNo se modifica la Base de Personal.',
+    'Quitar de la tabla'))) return;
+  await _efecEjecutar(async () => {
+    const ref = window._fb.doc(db, 'novedades', _efec.area, _efec.periodo, 'datos');
+    const snap = await window._fb.getDoc(ref);
+    if (!snap.exists()) throw new Error('La tabla del área ya no existe');
+    if (snap.data().estado === 'cerrado') throw new Error('El mes de esta área ya está cerrado');
+    const quitar = new Set(m.map(x => _normCodigoAgente(x.codigo)));
+    const antes = snap.data().agentes || [];
+    const respaldo = {};
+    antes.forEach(a => { if (quitar.has(_normCodigoAgente(a.codigo)) && Object.keys(a.novedadesPorDia || {}).length && Object.keys(respaldo).length < 40) respaldo[a.codigo] = { dias: a.novedadesPorDia, obs: a.observaciones || '' }; });
+    const despues = antes.filter(a => !quitar.has(_normCodigoAgente(a.codigo)));
+    await window._fb.updateDoc(ref, { agentes: despues, ultimaModificacion: new Date() });
+    toast(`✅ ${antes.length - despues.length} agente(s) quitados de «${_efec.area}»`, 'ok');
+    await _efecTerminar('corregir_efectivos_quitar', { codigos: m.map(x => x.codigo).slice(0, 60), cantidad: antes.length - despues.length, respaldoNovedades: respaldo },
+      `Corregir efectivos: ${antes.length - despues.length} agente(s) quitados de ${_efec.area} (${_efec.periodo})`);
+  });
+}
+
+/* Cambios para traer a esta área (desde donde figuren, con sus novedades) o agregar en blanco. */
+function _efecCambiosAgregar(items, ubic, area) {
+  const cambios = [], cerrados = [];
+  items.forEach(x => {
+    const c = _normCodigoAgente(x.codigo);
+    const otras = ((ubic && ubic.get(c)) || []).filter(a => a !== sanitizarNombreArea(area));
+    const enCerrada = ubic ? ubic.cerrados.some(y => _normCodigoAgente(y.codigo) === c) : false;
+    if (otras.length) otras.forEach(a => cambios.push(_efecDatosCambio(x, a, area)));
+    else if (enCerrada) cerrados.push(x);
+    else cambios.push(_efecDatosCambio(x, '', area));
+  });
+  return { cambios, cerrados };
+}
+
+async function efectivosAgregarFaltantes() {
+  const m = _efecMarcados('f');
+  if (!m.length) { toast('Marque agentes de «Faltan»', 'err'); return; }
+  const { cambios, cerrados } = _efecCambiosAgregar(m, _efec.ubic, _efec.area);
+  if (!cambios.length) { toast('Ninguno se puede agregar: están en un área con el mes cerrado', 'err'); return; }
+  const traer = cambios.filter(c => c.areaAnterior).length;
+  if (!(await confirmarAccion(
+    `¿Agregar ${m.length - cerrados.length} agente(s) a «${_efec.area}» (${_efec.periodo})?\n\n${_efecLista(m)}\n\n` +
+    `${traer ? `Los que figuran en otra tabla pasan COMPLETOS con sus novedades. ` : ''}Los demás se agregan con novedades en blanco.` +
+    (cerrados.length ? `\n\n⚠️ ${cerrados.length} se omiten porque figuran en un área con el mes cerrado.` : ''),
+    'Corregir efectivos'))) return;
+  await _efecEjecutar(async () => {
+    const res = await aplicarCortesDeArea(cambios, 1, _efec.periodo);
+    toast(`✅ ${m.length - cerrados.length} agente(s) agregados a «${_efec.area}»`, 'ok');
+    await _efecTerminar('corregir_efectivos_agregar', { codigos: m.map(x => x.codigo).slice(0, 60), cantidad: m.length - cerrados.length, traidos: traer, omitidosMesCerrado: cerrados.length, procesados: res.procesados },
+      `Corregir efectivos: ${m.length - cerrados.length} agente(s) agregados a ${_efec.area} (${_efec.periodo})`);
+  });
+}
+
+async function efectivosCargarCodigosExcel(ev) {
+  const input = ev.target;
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const filas = await leerArchivoTabular(file);
+    if (!filas.length) { toast('❌ El archivo está vacío', 'err'); return; }
+    const enc = (filas[0] || []).map(_sinTilSup);
+    let iCol = ['codigo', 'cod', 'codigos', 'code'].map(n => enc.indexOf(n)).find(i => i !== -1);
+    let desde = 1;
+    if (iCol === undefined) { iCol = 0; desde = 0; }
+    const codigos = filas.slice(desde).map(f => String(f[iCol] == null ? '' : f[iCol]).trim()).filter(Boolean);
+    const ta = $('efec-codigos');
+    const previos = (ta.value || '').trim();
+    ta.value = (previos ? previos + '\n' : '') + codigos.join('\n');
+    $('efec-excel-info').textContent = `✔ ${codigos.length} código(s) leídos de «${file.name}»`;
+  } catch (e) { console.error(e); toast('❌ No se pudo leer el Excel: ' + (e.message || e), 'err'); }
+}
+
+async function efectivosAgregarPorCodigo() {
+  const area = $('efec-area').value;
+  if (!area) { toast('Elija primero el área', 'err'); return; }
+  if (_efec.area !== area || !_efec.res) await efectivosComparar();
+  if (_efec.cerrado) { toast(`❌ El mes ${_efec.periodo} de esta área está cerrado`, 'err'); return; }
+  const codigos = [...new Set(($('efec-codigos').value || '').split(/[\s,;]+/).map(_normCodigoAgente).filter(Boolean))];
+  if (!codigos.length) { toast('Escriba o suba al menos un código', 'err'); return; }
+  const areaS = sanitizarNombreArea(area);
+  const porCod = new Map();
+  _efec.personal.forEach(p => { const c = _normCodigoAgente(p.codigo || p.id); if (c) porCod.set(c, p); });
+  const ya = new Set((await window._fb.getDoc(window._fb.doc(db, 'novedades', area, _efec.periodo, 'datos'))).data()?.agentes?.map(a => _normCodigoAgente(a.codigo)) || []);
+  const items = [], noPersonal = [], deBaja = [], yaEstan = [];
+  codigos.forEach(c => {
+    const p = porCod.get(c);
+    if (_efec.bajas.has(c)) { deBaja.push(c); return; }
+    if (!p) { noPersonal.push(c); return; }
+    if (ya.has(c)) { yaEstan.push(c); return; }
+    items.push({ codigo: p.codigo || p.id, grado: p.grado || '', nombre: `${p.apellidos || ''} ${p.nombres || ''}`.trim(), personal: p });
+  });
+  if (!items.length) {
+    toast(`Nada que agregar. ${yaEstan.length ? yaEstan.length + ' ya están en la tabla. ' : ''}${noPersonal.length ? noPersonal.length + ' no existen en Personal. ' : ''}${deBaja.length ? deBaja.length + ' están de baja.' : ''}`, 'err');
+    return;
+  }
+  const ubic = await ubicarAgentesEnMes(items.map(i => i.codigo), _efec.periodo);
+  const { cambios, cerrados } = _efecCambiosAgregar(items, ubic, area);
+  const permitidos = items.filter(i => !cerrados.includes(i));
+  if (!permitidos.length) { toast('Ninguno se puede agregar: figuran en áreas con el mes cerrado', 'err'); return; }
+  const cambiaPersonal = permitidos.filter(i => sanitizarNombreArea(i.personal.area || '') !== areaS);
+  const traer = cambios.filter(c => c.areaAnterior).length;
+  if (!(await confirmarAccion(
+    `¿Agregar ${permitidos.length} agente(s) a «${area}» (${_efec.periodo})?\n\n${_efecLista(permitidos)}\n\n` +
+    `${traer ? 'Los que figuran en otra tabla pasan COMPLETOS con sus novedades. ' : ''}Los demás entran con novedades en blanco.` +
+    (cambiaPersonal.length ? `\nSe corrige el área en la Base de Personal de ${cambiaPersonal.length} agente(s) a «${areaS}».` : '') +
+    (yaEstan.length ? `\n\nYa estaban en la tabla (se omiten): ${yaEstan.length}.` : '') +
+    (noPersonal.length ? `\nNo existen en Personal (se omiten): ${noPersonal.join(', ')}.` : '') +
+    (deBaja.length ? `\nDados de baja (se omiten): ${deBaja.join(', ')}.` : '') +
+    (cerrados.length ? `\nFiguran en un área con mes cerrado (se omiten): ${cerrados.map(x => x.codigo).join(', ')}.` : ''),
+    'Agregar por código'))) return;
+  await _efecEjecutar(async () => {
+    const res = await aplicarCortesDeArea(cambios, 1, _efec.periodo);
+    for (const i of cambiaPersonal) {
+      await window._fb.setDoc(window._fb.doc(db, 'personal', i.personal.id), { area: areaS, ultimaActualizacion: new Date() }, { merge: true });
+    }
+    if (cambiaPersonal.length) invalidarCacheColeccion('personal');
+    toast(`✅ ${permitidos.length} agente(s) agregados a «${area}»`, 'ok');
+    $('efec-codigos').value = ''; $('efec-excel-info').textContent = '';
+    await _efecTerminar('corregir_efectivos_agregar', { codigos: permitidos.map(x => x.codigo).slice(0, 60), cantidad: permitidos.length, traidos: traer, corrigioPersonal: cambiaPersonal.length, procesados: res.procesados },
+      `Corregir efectivos: ${permitidos.length} agente(s) agregados por código a ${area} (${_efec.periodo})`);
+  });
+}
+
+/* Resumen general: todas las áreas con diferencias entre su tabla y Personal. */
+async function efectivosAnalizarTodas() {
+  if (_efec.ocupado) return;
+  _efec.ocupado = true;
+  const btn = $('efec-btn-analizar'); btn.disabled = true;
+  try {
+    const areas = Array.from(new Set(await obtenerAreasNovedades())).sort((a, b) => a.localeCompare(b, 'es'));
+    const base = await _efecCargarBase(true);
+    const filas = [];
+    let sinTabla = 0, hechas = 0;
+    const lote = 25;
+    for (let i = 0; i < areas.length; i += lote) {
+      await Promise.all(areas.slice(i, i + lote).map(async area => {
+        try {
+          const s = await window._fb.getDoc(window._fb.doc(db, 'novedades', area, _efec.periodo, 'datos'));
+          if (!s.exists()) { sinTabla++; return; }
+          const d = s.data();
+          const r = _efecCalcular(area, d.agentes || [], base.personal, base.bajas);
+          filas.push({ area, total: r.total, sobran: r.sobran.length, faltan: r.faltan.length, cerrado: d.estado === 'cerrado' });
+        } catch (e) { console.warn('Resumen efectivos', area, e); }
+        hechas++;
+        $('efec-gen-estado').textContent = `Analizando… ${hechas}/${areas.length}`;
+      }));
+    }
+    const conDif = filas.filter(f => f.sobran || f.faltan).sort((a, b) => (b.sobran + b.faltan) - (a.sobran + a.faltan));
+    $('efec-gen-estado').textContent = `${filas.length} área(s) analizadas · ${conDif.length} con diferencias${sinTabla ? ` · ${sinTabla} sin tabla este mes` : ''}`;
+    $('efec-gen-cuerpo').innerHTML = conDif.length
+      ? `<table class="llm-tabla" style="width:100%;"><thead><tr><th>Área</th><th>En tabla</th><th>Sobran</th><th>Faltan</th><th></th></tr></thead><tbody>${conDif.map(f => `
+          <tr><td>${mantEsc(f.area)} ${f.cerrado ? '🔒' : ''}</td><td>${f.total}</td>
+          <td style="color:${f.sobran ? '#dc2626' : 'inherit'};font-weight:${f.sobran ? 700 : 400};">${f.sobran}</td>
+          <td style="color:${f.faltan ? '#d97706' : 'inherit'};font-weight:${f.faltan ? 700 : 400};">${f.faltan}</td>
+          <td><button class="btn-acc btn-acc-blue" data-area="${mantEsc(f.area)}" onclick="efectivosRevisarArea(this.dataset.area)">Revisar</button></td></tr>`).join('')}</tbody></table>`
+      : '<div style="color:#16a34a;font-size:13px;">✔ Todas las áreas coinciden con la Base de Personal.</div>';
+  } catch (e) {
+    console.error(e);
+    toast('❌ No se pudo analizar: ' + (e.message || e), 'err');
+  } finally { btn.disabled = false; _efec.ocupado = false; }
+}
+
+function efectivosRevisarArea(area) {
+  efectivosTab('area');
+  $('efec-area').value = area;
+  $('efec-area').dispatchEvent(new Event('change'));
 }
 
 let diasPendientesActuales = [];
@@ -12034,6 +12475,9 @@ const ACCIONES_AUDITORIA = [
     { v: 'eliminar_personal',             l: 'Eliminar registro de personal' },
     { v: 'cambio_area_lote',              l: 'Cambio de área en lote' },
     { v: 'corregir_area_lote',            l: 'Corregir área en lote (error de digitación, no traslado)' },
+    { v: 'corregir_efectivos_mover',      l: 'Corregir efectivos: mover agentes' },
+    { v: 'corregir_efectivos_quitar',     l: 'Corregir efectivos: quitar de la tabla' },
+    { v: 'corregir_efectivos_agregar',    l: 'Corregir efectivos: agregar agentes' },
     { v: 'actualizar_areas_personal',     l: 'Actualizar áreas desde Excel' },
   ]},
   { grupo: 'Áreas', items: [
@@ -15747,6 +16191,19 @@ window.irNovedades                  = irNovedades;
 window.llenarSinNovedadHoy          = llenarSinNovedadHoy;
 window.filtrarTablaPorCodigo        = filtrarTablaPorCodigo;
 window.combinarDuplicadosArea       = combinarDuplicadosArea;
+window.abrirModalEfectivos          = abrirModalEfectivos;
+window.cerrarModalEfectivos         = cerrarModalEfectivos;
+window.efectivosTab                 = efectivosTab;
+window.efectivosComparar            = efectivosComparar;
+window.efectivosMarcarTodos         = efectivosMarcarTodos;
+window.efectivosMoverAlAreaDePersonal = efectivosMoverAlAreaDePersonal;
+window.efectivosMoverAOtraArea      = efectivosMoverAOtraArea;
+window.efectivosQuitar              = efectivosQuitar;
+window.efectivosAgregarFaltantes    = efectivosAgregarFaltantes;
+window.efectivosCargarCodigosExcel  = efectivosCargarCodigosExcel;
+window.efectivosAgregarPorCodigo    = efectivosAgregarPorCodigo;
+window.efectivosAnalizarTodas       = efectivosAnalizarTodas;
+window.efectivosRevisarArea         = efectivosRevisarArea;
 window.cerrarYExportarMes           = cerrarYExportarMes;
 window.abrirModalEditarNovedad      = abrirModalEditarNovedad;
 window.abrirModalEditarNovedadCierre = abrirModalEditarNovedadCierre;
