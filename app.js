@@ -587,9 +587,23 @@ function areasSupervisadasSet() {
   if (!esSupervisorAreas()) return null;                         // null = sin restricción
   return new Set((permisoUsuario.areasAsignadas || []).map(_normAreaSup));
 }
+/* Palabras guardadas en el perfil (p. ej. «OIAT»): toda área cuyo nombre las contenga queda asignada,
+   también las que se creen después. Sin tildes ni mayúsculas. */
+const _normPalabraArea = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\//g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
+function _areaCoincideAsignacion(area, areasSet, palabras) {
+  const n = _normAreaSup(area);
+  if (areasSet && areasSet.has(n)) return true;
+  const nt = _normPalabraArea(area);
+  return (palabras || []).some(p => { const q = _normPalabraArea(p); return q && nt.includes(q); });
+}
+function areaSupervisadaCoincide(area) {
+  if (!esSupervisorAreas()) return true;
+  return _areaCoincideAsignacion(area, areasSupervisadasSet(), permisoUsuario.palabrasAreas);
+}
 function filtrarPorAreasSupervisadas(lista, getArea = x => x) {
-  const s = areasSupervisadasSet();
-  return s ? lista.filter(x => s.has(_normAreaSup(getArea(x)))) : lista;
+  if (!esSupervisorAreas()) return lista;
+  const s = areasSupervisadasSet(), pal = permisoUsuario.palabrasAreas || [];
+  return lista.filter(x => _areaCoincideAsignacion(getArea(x), s, pal));
 }
 /* En las pantallas de este rol se ocultan todos los botones de descarga */
 function ocultarExportacionesSupervisorAreas() {
@@ -599,10 +613,15 @@ function ocultarExportacionesSupervisorAreas() {
     if (/xportar|Excel/i.test(oc) || /excel/i.test(b.id || '')) b.style.display = 'none';
   });
 }
-function restringirFiltroAreaSupervisor() {
+async function restringirFiltroAreaSupervisor() {
   const sel = $('filtro-area');
   if (!sel || !esSupervisorAreas()) return;
-  const mias = (permisoUsuario.areasAsignadas || []).slice().sort((a, b) => String(a).localeCompare(String(b), 'es'));
+  let catalogo = [];
+  try { catalogo = await obtenerAreasNovedades(); } catch (e) {}
+  const mias = [...new Set([...(permisoUsuario.areasAsignadas || []), ...catalogo, ...docsAdmin.map(d => d.area)]
+    .map(a => String(a || '').trim()).filter(Boolean))]
+    .filter(a => areaSupervisadaCoincide(a))
+    .sort((a, b) => String(a).localeCompare(String(b), 'es'));
   sel.innerHTML = '<option value="">Mis áreas asignadas</option>' +
     mias.map(a => `<option value="${String(a).replace(/"/g, '&quot;')}">${String(a).replace(/</g, '&lt;')}</option>`).join('');
 }
@@ -11828,6 +11847,8 @@ async function cargarAccesos() {
         estado: data.estado !== false,       // si el campo no existe, se asume activo
         perfil: resolverPerfil(correo, permisosPorCorreo.get(String(correo).toLowerCase())),
         nombre: info ? info.texto : '',
+        supAreas: (permisosPorCorreo.get(String(correo).toLowerCase()) || {}).areasAsignadas || [],
+        supPalabras: (permisosPorCorreo.get(String(correo).toLowerCase()) || {}).palabrasAreas || [],
       };
     });
 
@@ -11936,9 +11957,11 @@ function renderizarAccesos() {
           </div>
           <div style="font-size:11px;color:var(--txt2);margin-top:2px;">${a.correo}</div>
           <div style="font-size:11px;color:var(--txt2);margin-top:3px;">${meta}</div>
+          ${a.perfil === 'SUPERVISOR_AREAS' ? `<div style="font-size:11px;color:#b45309;margin-top:3px;">🗺️ Supervisa: ${(a.supAreas || []).length} área(s) sueltas${(a.supPalabras || []).length ? ' + todas las que contengan «' + a.supPalabras.map(p => String(p).replace(/</g, '&lt;')).join('», «') + '»' : ''}</div>` : ''}
         </div>
         ${puedeGestionar ? `
         <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          ${(a.perfil === 'SUPERVISOR_AREAS' && esAdmin()) ? `<button class="btn-acc btn-acc-orange" style="padding:5px 10px;font-size:11px;" onclick="abrirAsignarAreasSup('${esc(a.correo)}')">🗺️ Asignar áreas</button>` : ''}
           ${esRaiz ? '' : `<button class="btn-acc btn-acc-ghost" style="padding:5px 10px;font-size:11px;" onclick="abrirModalPerfil('${esc(a.correo)}')">Perfil</button>`}
           <button class="btn-acc btn-acc-blue" style="padding:5px 10px;font-size:11px;" onclick="editarAcceso('${esc(a.id)}')">✎ Editar</button>
           ${esRaiz ? '' : `<button class="btn-acc ${a.estado ? 'btn-acc-orange' : 'btn-acc-green'}" style="padding:5px 10px;font-size:11px;" onclick="alternarBloqueoAcceso('${esc(a.id)}')">${a.estado ? '⊘ Bloquear' : '✓ Activar'}</button>`}
@@ -12089,16 +12112,17 @@ async function guardarPerfilAcceso() {
       });
     } else if (perfil === 'SUPERVISOR_AREAS') {
       /* Conserva las áreas ya asignadas (si las había); se cargan/actualizan por Excel */
-      let previas = [];
+      let previas = [], palabras = [];
       try {
         const s = await window._fb.getDoc(ref);
         if (s.exists() && Array.isArray(s.data().areasAsignadas)) previas = s.data().areasAsignadas;
+        if (s.exists() && Array.isArray(s.data().palabrasAreas)) palabras = s.data().palabrasAreas;
       } catch (e) {}
       await window._fb.setDoc(ref, {
-        correo, tipo: 'supervisor_areas', acciones: [], areasAsignadas: previas,
+        correo, tipo: 'supervisor_areas', acciones: [], areasAsignadas: previas, palabrasAreas: palabras,
         perfil: 'SUPERVISOR_AREAS', ultimaEdicion: new Date()
       });
-      if (!previas.length) toast('ℹ️ Aún no tiene áreas: cárguelas con «Cargar supervisores de áreas (Excel)»', 'info');
+      if (!previas.length && !palabras.length) toast('ℹ️ Aún no tiene áreas: use «🗺️ Asignar áreas» en su tarjeta', 'info');
     } else if (perfil === 'ADMINISTRADOR') {
       const todas = PERMISOS_DISPONIBLES.flatMap(g => g.acciones).map(a => a.key);
       await window._fb.setDoc(ref, {
@@ -12158,9 +12182,11 @@ async function cargarSupervisoresAreasDesdeExcel(ev) {
       const areaTxt = String(f[iArea] || '').trim();
       if (!correo && !areaTxt) return;
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) { invalidos++; return; }
-      if (!porCorreo.has(correo)) porCorreo.set(correo, { areas: new Set(), noEnc: new Set() });
+      if (!porCorreo.has(correo)) porCorreo.set(correo, { areas: new Set(), noEnc: new Set(), palabras: new Set() });
       const e = porCorreo.get(correo);
       if (!areaTxt) return;
+      const mPal = areaTxt.match(/^\*\s*(.+?)\s*\*$/);          // *OIAT* = todas las áreas que contengan OIAT
+      if (mPal) { e.palabras.add(mPal[1].trim().toUpperCase()); return; }
       const of = oficial.get(_sinTilSup(areaTxt));
       if (of) e.areas.add(of); else e.noEnc.add(areaTxt);
     });
@@ -12172,13 +12198,15 @@ async function cargarSupervisoresAreasDesdeExcel(ev) {
       if (['RAIZ', 'ADMINISTRADOR', 'SUPERVISOR', 'PERSONALIZADO'].includes(perfil)) {
         accion = 'omitir';
         motivo = `Ya tiene el perfil ${perfil === 'RAIZ' ? 'ADMINISTRADOR RAÍZ' : (PERFILES[perfil]?.label || perfil)}; cámbielo antes en Accesos`;
-      } else if (!e.areas.size) {
+      } else if (!e.areas.size && !e.palabras.size) {
         accion = 'omitir';
         motivo = 'Ninguna de sus áreas existe en el sistema';
       } else {
         accion = perfil === 'SUPERVISOR_AREAS' ? 'actualiza' : 'nuevo';
       }
-      return { correo, areas: [...e.areas].sort((a, b) => a.localeCompare(b, 'es')), noEnc: [...e.noEnc], accion, motivo, previas };
+      const palabras = [...e.palabras];
+      const porPalabra = palabras.length ? catalogo.filter(a => _areaCoincideAsignacion(a, null, palabras)).length : 0;
+      return { correo, areas: [...e.areas].sort((a, b) => a.localeCompare(b, 'es')), noEnc: [...e.noEnc], accion, motivo, previas, palabras, porPalabra };
     }).sort((a, b) => a.correo.localeCompare(b.correo));
 
     supAreasPendiente = { items, invalidos };
@@ -12214,7 +12242,8 @@ function _pintarSupAreas() {
           i.accion === 'actualiza' ? `Tenía ${i.previas.length} área(s) antes` : ''].filter(Boolean).join(' · ');
         return `<tr><td>${mantEsc(i.correo)}</td>
           <td><span style="color:${c};font-weight:700;font-size:11px;">${t}</span></td>
-          <td>${i.areas.length ? `<strong>${i.areas.length}</strong>: ` + mantEsc(i.areas.join(', ')) : '—'}</td>
+          <td>${i.areas.length ? `<strong>${i.areas.length}</strong>: ` + mantEsc(i.areas.join(', ')) : (i.palabras && i.palabras.length ? '' : '—')}
+            ${i.palabras && i.palabras.length ? `<div style="margin-top:3px;color:#b45309;">Por palabra «${mantEsc(i.palabras.join('», «'))}»: <strong>${i.porPalabra}</strong> área(s) hoy</div>` : ''}</td>
           <td style="font-size:11px;color:var(--txt2);">${mantEsc(obs)}</td></tr>`;
       }).join('')}</tbody>
     </table>`;
@@ -12240,12 +12269,12 @@ async function aplicarSupervisoresAreas() {
   for (const i of aplicar) {
     try {
       await window._fb.setDoc(window._fb.doc(db, 'permisos_panel', i.correo), {
-        correo: i.correo, tipo: 'supervisor_areas', acciones: [], areasAsignadas: i.areas,
+        correo: i.correo, tipo: 'supervisor_areas', acciones: [], areasAsignadas: i.areas, palabrasAreas: i.palabras || [],
         perfil: 'SUPERVISOR_AREAS', ultimaEdicion: new Date()
       });
       try {
         await registrarEnAuditoria('asignar_supervisor_areas', i.areas.join(', '), i.correo, null, null,
-          { areas: i.areas, antes: i.previas, accion: i.accion },
+          { areas: i.areas, palabras: i.palabras || [], antes: i.previas, accion: i.accion },
           `${i.accion === 'nuevo' ? 'Supervisor de áreas creado' : 'Áreas del supervisor reemplazadas'}: ${i.correo} → ${i.areas.length} área(s)`);
       } catch (e) { console.warn('Auditoría supervisor de áreas:', e); }
       ok++;
@@ -12258,6 +12287,138 @@ async function aplicarSupervisoresAreas() {
 window.cargarSupervisoresAreasDesdeExcel = cargarSupervisoresAreasDesdeExcel;
 window.cerrarModalSupAreas = cerrarModalSupAreas;
 window.aplicarSupervisoresAreas = aplicarSupervisoresAreas;
+
+/* ── Asignar áreas a UN supervisor (admin): por palabra y/o una por una ──
+   palabrasAreas: toda área cuyo nombre contenga la palabra (incluidas las futuras).
+   areasAsignadas: áreas sueltas elegidas a mano. */
+const _asig = { correo: '', catalogo: [], sueltas: new Set(), palabras: [], previas: null };
+
+async function abrirAsignarAreasSup(correo) {
+  if (!esAdmin()) { toast('❌ Solo el administrador puede hacerlo', 'err'); return; }
+  correo = String(correo || '').toLowerCase();
+  try {
+    const [cat, snap] = await Promise.all([
+      obtenerAreasNovedades(),
+      window._fb.getDoc(window._fb.doc(db, 'permisos_panel', correo)),
+    ]);
+    const d = snap.exists() ? snap.data() : {};
+    if (d.tipo !== 'supervisor_areas') { toast('❌ Esta persona no tiene el perfil Supervisor de áreas', 'err'); return; }
+    _asig.correo = correo;
+    _asig.catalogo = [...new Set((cat || []).map(a => String(a || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+    _asig.sueltas = new Set(d.areasAsignadas || []);
+    _asig.palabras = [...(d.palabrasAreas || [])];
+    _asig.previas = { areas: [...(d.areasAsignadas || [])], palabras: [...(d.palabrasAreas || [])] };
+    $('asig-sub').textContent = correo;
+    $('asig-palabra').value = '';
+    $('asig-buscar').value = '';
+    _asigPintar();
+    $('modal-asig-areas').style.display = 'flex';
+  } catch (e) {
+    console.error(e);
+    toast('❌ No se pudo abrir: ' + (e.message || e), 'err');
+  }
+}
+function cerrarAsignarAreasSup() { $('modal-asig-areas').style.display = 'none'; }
+
+function asigAgregarPalabra() {
+  const inp = $('asig-palabra');
+  const partes = String(inp.value || '').split(',').map(s => s.trim().replace(/^\*+|\*+$/g, '').trim()).filter(Boolean);
+  if (!partes.length) { toast('Escriba una palabra, por ejemplo OIAT', 'err'); return; }
+  partes.forEach(p => {
+    const mayus = p.toUpperCase();
+    if (!_asig.palabras.some(x => _normPalabraArea(x) === _normPalabraArea(mayus))) _asig.palabras.push(mayus);
+  });
+  inp.value = '';
+  _asigPintar();
+}
+function asigQuitarPalabra(i) { _asig.palabras.splice(i, 1); _asigPintar(); }
+function asigToggleSuelta(nombre, marcado) {
+  if (marcado) _asig.sueltas.add(nombre); else _asig.sueltas.delete(nombre);
+  _asigResumen();
+}
+function asigVistaPalabra() {
+  /* vista previa en vivo de lo que escribe, antes de agregarla */
+  const q = String($('asig-palabra').value || '').split(',').map(s => s.trim().replace(/^\*+|\*+$/g, '').trim()).filter(Boolean);
+  const box = $('asig-vista');
+  if (!q.length) { box.innerHTML = ''; return; }
+  const m = _asig.catalogo.filter(a => _areaCoincideAsignacion(a, null, q));
+  box.innerHTML = `<strong>${m.length}</strong> área(s) contienen «${mantEsc(q.join('», «'))}»` +
+    (m.length ? `: <span style="color:var(--txt2);">${mantEsc(m.slice(0, 8).join(' · '))}${m.length > 8 ? ' …' : ''}</span>` : '. Revise la palabra.');
+}
+function _asigPorPalabra() {
+  return _asig.catalogo.filter(a => _areaCoincideAsignacion(a, null, _asig.palabras));
+}
+function _asigResumen() {
+  const porPal = _asigPorPalabra();
+  const palSet = new Set(porPal);
+  const sueltasExtra = [..._asig.sueltas].filter(a => !palSet.has(a)).length;
+  $('asig-resumen').innerHTML = `Total que verá: <strong>${porPal.length + sueltasExtra}</strong> área(s)` +
+    ` (${porPal.length} por palabra + ${sueltasExtra} sueltas)`;
+}
+function _asigPintar() {
+  const chips = _asig.palabras.map((p, i) =>
+    `<span style="background:#fff7ed;color:#b45309;border:1px solid #fdba74;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:700;">${mantEsc(p)}
+      <a href="#" onclick="asigQuitarPalabra(${i});return false;" style="margin-left:6px;color:#b45309;text-decoration:none;">✕</a></span>`).join(' ');
+  const porPal = _asigPorPalabra();
+  $('asig-palabras').innerHTML = _asig.palabras.length
+    ? chips + `<div style="font-size:12px;margin-top:6px;"><strong>${porPal.length}</strong> área(s) coinciden hoy: <span style="color:var(--txt2);">${mantEsc(porPal.slice(0, 12).join(' · '))}${porPal.length > 12 ? ' …' : ''}</span></div>`
+    : '<span style="font-size:12px;color:var(--txt3);">Sin palabras. Agregue una como OIAT para asignar todas las áreas que la contengan.</span>';
+  asigVistaPalabra();
+  asigFiltrarLista();
+  _asigResumen();
+}
+function asigFiltrarLista() {
+  const q = _normPalabraArea($('asig-buscar').value);
+  const palSet = new Set(_asigPorPalabra());
+  const lista = _asig.catalogo.filter(a => !q || _normPalabraArea(a).includes(q));
+  $('asig-lista').innerHTML = lista.length ? lista.map(a => {
+    const porPal = palSet.has(a);
+    return `<label style="display:flex;align-items:center;gap:8px;padding:4px 6px;font-size:12px;cursor:pointer;border-bottom:1px solid var(--border);">
+      <input type="checkbox" ${(_asig.sueltas.has(a) || porPal) ? 'checked' : ''} ${porPal ? 'disabled' : ''}
+        onchange="asigToggleSuelta(this.dataset.a, this.checked)" data-a="${mantEsc(a)}">
+      <span style="flex:1;">${mantEsc(a)}</span>
+      ${porPal ? '<span style="font-size:10px;color:#b45309;font-weight:700;">POR PALABRA</span>' : ''}
+    </label>`;
+  }).join('') : '<p class="td-vacio">Ninguna área coincide</p>';
+}
+
+async function guardarAsignarAreasSup() {
+  if (!esAdmin()) { toast('❌ Solo el administrador', 'err'); return; }
+  const palSet = new Set(_asigPorPalabra());
+  const sueltas = [..._asig.sueltas].filter(a => _asig.catalogo.includes(a) && !palSet.has(a))
+    .sort((a, b) => a.localeCompare(b, 'es'));
+  const palabras = [..._asig.palabras];
+  if (!sueltas.length && !palabras.length) {
+    if (!(await confirmarAccion('No eligió ninguna área ni palabra: el supervisor no verá nada. ¿Guardar así?', 'Sin áreas'))) return;
+  }
+  const btn = $('asig-btn-guardar');
+  btn.disabled = true;
+  try {
+    await window._fb.setDoc(window._fb.doc(db, 'permisos_panel', _asig.correo), {
+      correo: _asig.correo, tipo: 'supervisor_areas', acciones: [], areasAsignadas: sueltas, palabrasAreas: palabras,
+      perfil: 'SUPERVISOR_AREAS', ultimaEdicion: new Date()
+    });
+    try {
+      await registrarEnAuditoria('asignar_supervisor_areas', sueltas.join(', '), _asig.correo, null, null,
+        { areas: sueltas, palabras, antes: _asig.previas, accion: 'asignar_manual' },
+        `Áreas del supervisor ${_asig.correo}: ${sueltas.length} sueltas + palabras [${palabras.join(', ')}] (${palSet.size} por palabra hoy)`);
+    } catch (e) { console.warn('Auditoría asignar áreas:', e); }
+    toast(`✅ Guardado: ${palSet.size + sueltas.length} área(s) para ${_asig.correo}`, 'ok');
+    cerrarAsignarAreasSup();
+    cargarAccesos();
+  } catch (e) {
+    console.error(e);
+    toast('❌ Error: ' + (e.message || e), 'err');
+  } finally { btn.disabled = false; }
+}
+window.abrirAsignarAreasSup = abrirAsignarAreasSup;
+window.cerrarAsignarAreasSup = cerrarAsignarAreasSup;
+window.asigAgregarPalabra = asigAgregarPalabra;
+window.asigQuitarPalabra = asigQuitarPalabra;
+window.asigToggleSuelta = asigToggleSuelta;
+window.asigVistaPalabra = asigVistaPalabra;
+window.asigFiltrarLista = asigFiltrarLista;
+window.guardarAsignarAreasSup = guardarAsignarAreasSup;
 
 /* ── Bloquear / activar ── */
 async function alternarBloqueoAcceso(docId) {

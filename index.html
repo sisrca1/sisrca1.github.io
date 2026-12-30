@@ -2445,6 +2445,37 @@
   </div>
 </div>
 
+<div id="modal-asig-areas" class="modal-overlay" style="display:none">
+  <div class="modal-card" style="max-width:720px;width:96%;">
+    <div class="modal-header">
+      <div class="modal-ico">🗺️</div>
+      <div>
+        <div class="modal-titulo">Asignar áreas al supervisor</div>
+        <div class="modal-sub" id="asig-sub"></div>
+      </div>
+      <button class="modal-cerrar" onclick="cerrarAsignarAreasSup()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:12px;font-weight:700;margin-bottom:4px;">1) Por palabra (incluye las áreas que se creen después)</div>
+      <div style="display:flex;gap:6px;">
+        <input id="asig-palabra" type="text" placeholder="Ej.: OIAT (varias separadas por coma)" oninput="asigVistaPalabra()" onkeydown="if(event.key==='Enter'){asigAgregarPalabra();}" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--txt);font-size:13px;">
+        <button class="btn-modal-primary" type="button" onclick="asigAgregarPalabra()">Agregar</button>
+      </div>
+      <div id="asig-vista" style="font-size:12px;margin:6px 0;"></div>
+      <div id="asig-palabras" style="margin-bottom:12px;"></div>
+
+      <div style="font-size:12px;font-weight:700;margin-bottom:4px;">2) Áreas sueltas (una por una)</div>
+      <input id="asig-buscar" type="text" placeholder="Buscar área..." oninput="asigFiltrarLista()" style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--txt);font-size:13px;margin-bottom:6px;box-sizing:border-box;">
+      <div id="asig-lista" style="max-height:30vh;overflow:auto;border:1px solid var(--border);border-radius:8px;"></div>
+      <div id="asig-resumen" style="font-size:13px;margin-top:10px;"></div>
+      <div class="modal-footer">
+        <button class="btn-modal-cancel" onclick="cerrarAsignarAreasSup()">Cancelar</button>
+        <button class="btn-modal-primary" id="asig-btn-guardar" onclick="guardarAsignarAreasSup()">Guardar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="modal-areas-sin-acceso" class="modal-overlay" style="display:none">
   <div class="modal-card">
     <div class="modal-header">
@@ -2808,6 +2839,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20261230b"></script>
+<script type="module" src="app.js?v=20261230c"></script>
 </body>
 </html>
