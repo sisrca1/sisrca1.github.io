@@ -11769,6 +11769,7 @@ let accesosCache = [];          // [{ correo, codigo, area, estado, perfil, nomb
 let accesosPagina = 1;
 let accesosBusqueda = '';
 let accesosAreasSinAcceso = [];
+let accesosCatalogoAreas = [];   // catálogo completo, para contar las áreas de cada supervisor de áreas
 const ACCESOS_POR_PAGINA = 25;
 
 /* Devuelve un Map(codigo → {grado, nombre}) leyendo UN solo documento
@@ -11861,6 +11862,7 @@ async function cargarAccesos() {
     // las áreas de cada correo, no solo la primera)
     const areasConAcceso = new Set(accesosCache.flatMap(a => a.areas.map(x => String(x).toLowerCase())));
     accesosAreasSinAcceso = (areasCatalogo || []).filter(a => !areasConAcceso.has(String(a).toLowerCase()));
+    accesosCatalogoAreas = (areasCatalogo || []).map(a => String(a || '').trim()).filter(Boolean);
 
     accesosPagina = 1;
     renderizarAccesos();
@@ -11957,7 +11959,21 @@ function renderizarAccesos() {
           </div>
           <div style="font-size:11px;color:var(--txt2);margin-top:2px;">${a.correo}</div>
           <div style="font-size:11px;color:var(--txt2);margin-top:3px;">${meta}</div>
-          ${a.perfil === 'SUPERVISOR_AREAS' ? `<div style="font-size:11px;color:#b45309;margin-top:3px;">🗺️ Supervisa: ${(a.supAreas || []).length} área(s) sueltas${(a.supPalabras || []).length ? ' + todas las que contengan «' + a.supPalabras.map(p => String(p).replace(/</g, '&lt;')).join('», «') + '»' : ''}</div>` : ''}
+          ${a.perfil === 'SUPERVISOR_AREAS' ? (() => {
+            const pal = a.supPalabras || [];
+            const sueltas = a.supAreas || [];
+            const cat = accesosCatalogoAreas.length ? accesosCatalogoAreas : sueltas;
+            const porPal = pal.length ? cat.filter(x => _areaCoincideAsignacion(x, null, pal)) : [];
+            const ps = new Set(porPal.map(_normAreaSup));
+            const soloSueltas = sueltas.filter(x => !ps.has(_normAreaSup(x)));
+            const total = porPal.length + soloSueltas.length;
+            const palTxt = pal.map(p => '«' + String(p).replace(/</g, '&lt;') + '»').join(', ');
+            let det = '';
+            if (pal.length && soloSueltas.length) det = ` (${porPal.length} por ${palTxt} + ${soloSueltas.length} sueltas)`;
+            else if (pal.length) det = ` · incluye todas las que contengan ${palTxt}`;
+            const nombres = [...porPal, ...soloSueltas].sort((x, y) => x.localeCompare(y, 'es')).join('\n');
+            return `<div title="${mantEsc(nombres || 'Sin áreas asignadas')}" style="font-size:11px;color:#b45309;margin-top:3px;cursor:help;">🗺️ Supervisa: <strong>${total} área${total === 1 ? '' : 's'}</strong>${det}</div>`;
+          })() : ''}
         </div>
         ${puedeGestionar ? `
         <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
