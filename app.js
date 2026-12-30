@@ -2114,12 +2114,14 @@ async function cargarNovedadesActuales() {
         ultimaModificacion: new Date()
       };
       if (agentesArrastrados.length) estructuraInicial.nominaArrastradaDe = periodoAnterior;
+      if ((agentesArrastrados.omitidosB || []).length) estructuraInicial.nominaOmitidosB = agentesArrastrados.omitidosB;
 
       await window._fb.setDoc(novedadesRef, estructuraInicial);
       novedadesActuales = { ...estructuraInicial };
 
       if (agentesArrastrados.length) {
-        toast(`📋 Se arrastraron ${agentesArrastrados.length} servidor(es) desde ${obtenerNombreMes(periodoAnterior.split('-')[1])} — las novedades arrancan en blanco`, 'ok');
+        toast(`📋 Se arrastraron ${agentesArrastrados.length} servidor(es) desde ${obtenerNombreMes(periodoAnterior.split('-')[1])} — las novedades arrancan en blanco` +
+          ((agentesArrastrados.omitidosB || []).length ? ` · ${agentesArrastrados.omitidosB.length} no pasaron por baja (B)` : ''), 'ok');
       }
     } else {
       novedadesActuales = novedadesDoc.data();
@@ -2285,12 +2287,18 @@ async function arrastrarNominaMesAnterior(docAnterior, codigosBaja, areaDestino,
     }
   } catch (e) { console.warn('No se pudo verificar traslados antiguos:', e); }
 
+  const omitidosB = [];   // terminaron el mes con «B»: no pasan al mes siguiente
   previos.forEach(a => {
     const codigo = String(a.codigo || '').trim();
     const clave = codigo.replace(/\s+/g, '').toUpperCase();
     if (!codigo || vistos.has(clave)) return; // sin código o duplicado: no se arrastra
     if (excluidos.has(clave)) return; // trasladado a otra área
     if (codigosBaja && codigosBaja.has(clave)) return; // dado de baja: ya no pertenece al área
+    if (terminoElMesConB(a)) {                // su última novedad del mes es B (baja)
+      vistos.add(clave);
+      omitidosB.push({ codigo, nombre: a.apellidosNombres || '' });
+      return;
+    }
     vistos.add(clave);
     nomina.push({
       codigo,
@@ -2301,7 +2309,34 @@ async function arrastrarNominaMesAnterior(docAnterior, codigosBaja, areaDestino,
     });
   });
 
-  return ordenarAgentesPorGrado(nomina);
+  const resultado = ordenarAgentesPorGrado(nomina);
+  resultado.omitidosB = omitidosB;   // lista aparte, para avisar en la tabla del mes nuevo
+  return resultado;
+}
+
+/* ¿La última novedad registrada del mes es «B» (baja)? Una B suelta seguida de otros códigos NO cuenta:
+   solo se considera baja cuando el agente cierra el mes en B. */
+function terminoElMesConB(agente) {
+  const dias = (agente && agente.novedadesPorDia) || {};
+  let ultimoDia = 0, ultimoValor = '';
+  Object.keys(dias).forEach(k => {
+    const d = parseInt(k, 10);
+    const v = String(dias[k] == null ? '' : dias[k]).trim();
+    if (v && d > ultimoDia) { ultimoDia = d; ultimoValor = v; }
+  });
+  return ultimoValor.toUpperCase() === 'B';
+}
+
+/* Aviso en la tabla del mes nuevo: quiénes no pasaron por terminar el mes anterior con B */
+function pintarAvisoOmitidosB() {
+  const cont = $('aviso-omitidos-b');
+  if (!cont) return;
+  const lista = (novedadesActuales && novedadesActuales.nominaOmitidosB) || [];
+  if (!lista.length) { cont.style.display = 'none'; cont.innerHTML = ''; return; }
+  cont.innerHTML = `ℹ️ <strong>No pasaron del mes anterior por terminar con baja (B):</strong> ` +
+    lista.map(x => `${mantEsc(x.codigo)}${x.nombre ? ' — ' + mantEsc(x.nombre) : ''}`).join('; ') +
+    `. <span style="color:var(--txt2);">Si es un error, pida al administrador que los agregue.</span>`;
+  cont.style.display = 'block';
 }
 
 /* ── Sombreado horizontal: seleccionar varios días de un mismo agente
@@ -2398,6 +2433,7 @@ function renderizarTablaNovedades(diaHoy) {
   }
   const btnLlenarMes = $('btn-llenar-mes-admin');
   if (btnLlenarMes) btnLlenarMes.style.display = esAdmin() ? 'inline-flex' : 'none';
+  pintarAvisoOmitidosB();
   const btnEfectivos = $('btn-corregir-efectivos');
   if (btnEfectivos) btnEfectivos.style.display = esAdmin() ? 'inline-flex' : 'none';
 
@@ -4999,6 +5035,7 @@ async function prepararMesEnTodasLasAreas() {
             ultimaModificacion: new Date()
           };
           if (agentes.length) estructura.nominaArrastradaDe = periodoAnterior;
+          if ((agentes.omitidosB || []).length) estructura.nominaOmitidosB = agentes.omitidosB;
 
           await window._fb.setDoc(refDestino, estructura);
 
@@ -14981,7 +15018,13 @@ const ESTADOS_LLENADO = {
   completo: { orden: 2, etiqueta: 'COMPLETO, SIN INFORME', icono: '🟡', color: '#d97706', fondoXlsx: 'FFFFF2CC' },
   parcial:  { orden: 3, etiqueta: 'PARCIAL',               icono: '🟠', color: '#ea580c', fondoXlsx: 'FFFCE4D6' },
   sin:      { orden: 4, etiqueta: 'SIN INFORMACIÓN',       icono: '🔴', color: '#dc2626', fondoXlsx: 'FFF4CCCC' },
+  // Solo para el mes en curso (avance de llenado)
+  aldia:    { orden: 5, etiqueta: 'AL DÍA',                icono: '🟢', color: '#16a34a', fondoXlsx: 'FFD9EAD3' },
+  atrasada: { orden: 6, etiqueta: 'ATRASADA',              icono: '🟠', color: '#ea580c', fondoXlsx: 'FFFCE4D6' },
 };
+// Estados que se muestran según el mes elegido: el mes en curso usa «avance»; los meses terminados, los de siempre
+const ESTADOS_MES_EN_CURSO = ['aldia', 'atrasada', 'sin'];
+const ESTADOS_MES_TERMINADO = ['generado', 'completo', 'parcial', 'sin'];
 
 let llenadoMesCache = null;   // { periodo, filas, puedeVerContacto }
 let llenadoMesFiltro = 'todas';
@@ -15007,7 +15050,23 @@ function fechaLegible(valor) {
   } catch (e) { return ''; }
 }
 
+/* Avance del MES EN CURSO: los días que cuentan son los ya transcurridos (hasta ayer; hoy todavía se está llenando).
+   avance = días llenos / días transcurridos. */
+function clasificarAvanceMesEnCurso(data, periodo, hoyDia) {
+  const transcurridos = Math.max(0, Math.min(hoyDia - 1, diasEnMes(periodo)));
+  const agentes = (data && data.agentes) || [];
+  const base = { enCurso: true, total: transcurridos, efectivos: agentes.length, fechaCierre: '', elaboradoPor: '', responsable: '', intentosUsados: null, intentosRestantes: null };
+  if (!agentes.length) return { ...base, estado: 'sin', diasLlenos: 0, pendientes: '', avance: 0 };
+  const vencidos = diasSinCompletarEnMes(data, periodo).filter(d => d <= transcurridos);
+  const llenos = transcurridos - vencidos.length;
+  const avance = transcurridos ? Math.round((llenos / transcurridos) * 100) : 100;
+  const estado = (transcurridos > 0 && llenos === 0) ? 'sin' : (vencidos.length ? 'atrasada' : 'aldia');
+  return { ...base, estado, diasLlenos: llenos, pendientes: rangosDeDias(vencidos), avance };
+}
+
 function clasificarAreaLlenado(data, periodo) {
+  const hoy = obtenerFechaParts();
+  if (periodo === hoy.periodo) return clasificarAvanceMesEnCurso(data, periodo, hoy.dia);
   const total = diasEnMes(periodo);
   const agentes = (data && data.agentes) || [];
   if (!agentes.length) {
@@ -15059,7 +15118,8 @@ async function cargarContactosPorArea() {
 
 function ordenarFilasLlenado(filas) {
   return [...filas].sort((a, b) =>
-    (ESTADOS_LLENADO[a.estado].orden - ESTADOS_LLENADO[b.estado].orden) ||
+    // mes en curso: las más atrasadas primero (menor avance); meses terminados: por estado
+    (a.enCurso && b.enCurso ? ((a.avance - b.avance) || 0) : (ESTADOS_LLENADO[a.estado].orden - ESTADOS_LLENADO[b.estado].orden)) ||
     a.area.localeCompare(b.area, 'es', { sensitivity: 'base', numeric: true }));
 }
 
@@ -15152,7 +15212,11 @@ async function analizarLlenadoMes(periodo) {
       lista.innerHTML = `<p class="td-vacio">Leyendo áreas... ${Math.min(i + TAM_LOTE, areas.length)} / ${areas.length}</p>`;
     }
     let enviosAviso = '';
-    try {
+    const enCurso = periodo === obtenerFechaParts().periodo;
+    if (enCurso) {
+      // Mes en curso: todavía no hay envíos que revisar, solo el avance de llenado
+      filas.forEach(f => { f.envio = null; });
+    } else try {
       await cargarExencionesAtraso();
       const mapaEnvios = resumirEnviosPorArea(await obtenerEntregasDeMesReportado(periodo), periodo);
       if (token !== llenadoMesToken) return;
@@ -15162,7 +15226,8 @@ async function analizarLlenadoMes(periodo) {
       filas.forEach(f => { f.envio = null; });
       enviosAviso = 'No se pudieron leer los envíos de este mes.';
     }
-    llenadoMesCache = { periodo, filas: ordenarFilasLlenado(filas), puedeVerContacto, enviosAviso };
+    llenadoMesCache = { periodo, filas: ordenarFilasLlenado(filas), puedeVerContacto, enviosAviso, enCurso,
+                        diaCorte: enCurso ? Math.max(0, obtenerFechaParts().dia - 1) : null };
     llenadoMesFiltro = 'todas';
     renderizarLlenadoMes();
     $('btn-llm-excel').disabled = false;
@@ -15179,21 +15244,29 @@ function renderizarLlenadoMes() {
 
 function _renderizarLlenadoMes() {
   if (!llenadoMesCache) return;
-  const { filas, puedeVerContacto, enviosAviso } = llenadoMesCache;
+  const { filas, puedeVerContacto, enviosAviso, enCurso, diaCorte } = llenadoMesCache;
   const hayEnvios = filas.some(f => f.envio);
-  const conteo = { generado: 0, completo: 0, parcial: 0, sin: 0 };
+  const conteo = { generado: 0, completo: 0, parcial: 0, sin: 0, aldia: 0, atrasada: 0 };
   filas.forEach(f => conteo[f.estado]++);
+  const estadosChips = Object.entries(ESTADOS_LLENADO).filter(([k]) => (enCurso ? ESTADOS_MES_EN_CURSO : ESTADOS_MES_TERMINADO).includes(k));
+  if (enCurso) estadosChips.sort((a, b) => ESTADOS_MES_EN_CURSO.indexOf(a[0]) - ESTADOS_MES_EN_CURSO.indexOf(b[0]));
 
   const chip = (clave, texto, n, color) =>
     `<button type="button" class="llm-chip${llenadoMesFiltro === clave ? ' llm-chip-on' : ''}" style="--c:${color}" onclick="filtrarLlenadoMes('${clave}')"><b>${n}</b> ${texto}</button>`;
   const errores = filas.filter(f => f.nota).length;
   $('llm-resumen').innerHTML =
     chip('todas', 'Todas las áreas', filas.length, '#64748b') +
-    Object.entries(ESTADOS_LLENADO).map(([k, e]) => chip(k, `${e.icono} ${e.etiqueta}`, conteo[k], e.color)).join('') +
+    estadosChips.map(([k, e]) => chip(k, `${e.icono} ${e.etiqueta}`, conteo[k], e.color)).join('') +
     (hayEnvios ? chip('sinenvio', '📤 SIN ENVÍO', filas.filter(f => f.envio && !f.envio.enviado).length, '#7c3aed') : '') +
     ((hayEnvios && esAdmin()) ? chip('multi', '🔁 CON 2 O MÁS ENVÍOS', filas.filter(f => f.envio && f.envio.cantidad >= 2).length, '#d97706') : '') +
     (errores ? `<span class="llm-aviso">⚠️ ${errores} área(s) no se pudieron leer y cuentan como sin información</span>` : '') +
-    (enviosAviso ? `<span class="llm-aviso">⚠️ ${enviosAviso}</span>` : '');
+    (enviosAviso ? `<span class="llm-aviso">⚠️ ${enviosAviso}</span>` : '') +
+    (enCurso ? (() => {
+      const sumLlenos = filas.reduce((s, f) => s + (f.diasLlenos || 0), 0);
+      const sumTrans = filas.reduce((s, f) => s + (f.total || 0), 0);
+      const general = sumTrans ? Math.round((sumLlenos / sumTrans) * 100) : 100;
+      return `<div style="flex-basis:100%;font-size:12px;color:var(--txt2);margin-top:2px;">📅 <b>${conteo.aldia}</b> de ${filas.length} áreas al día · <b>${conteo.atrasada}</b> atrasadas · <b>${conteo.sin}</b> sin información · avance general <b>${general}%</b>. ${diaCorte > 0 ? `Cuenta hasta el día ${diaCorte} (hoy todavía se está llenando).` : 'Hoy es el primer día del mes: aún no hay días vencidos.'}</div>`;
+    })() : '');
 
   let visibles = llenadoMesFiltro === 'todas' ? filas
     : (llenadoMesFiltro === 'sinenvio' ? filas.filter(f => f.envio && !f.envio.enviado)
@@ -15214,6 +15287,26 @@ function _renderizarLlenadoMes() {
   const btnLimpiar = $('llm-buscar-limpiar');
   if (btnLimpiar) btnLimpiar.style.display = llenadoMesBusqueda ? 'inline-flex' : 'none';
   if (!visibles.length) { $('llm-lista').innerHTML = `<p class="td-vacio">${textoBusq ? 'Ninguna área coincide con la búsqueda' : 'No hay áreas en este grupo'}</p>`; return; }
+
+  if (enCurso) {
+    // Mes en curso: avance de llenado (sin envíos ni intentos, que aún no aplican)
+    $('llm-lista').innerHTML = `<table class="llm-tabla"><thead><tr>
+      <th>Área</th><th>Estado</th><th style="min-width:170px">Avance</th><th style="text-align:center">Días llenos</th><th>Días atrasados</th>${puedeVerContacto ? '<th>Contacto</th>' : ''}
+    </tr></thead><tbody>` + visibles.map(f => {
+      const e = ESTADOS_LLENADO[f.estado];
+      const contacto = f.contactos.map(c => mantEsc(c.correo) + (c.telefono ? ' · 📞 ' + mantEsc(c.telefono) : '')).join('<br>');
+      const pct = Math.max(0, Math.min(100, f.avance || 0));
+      return `<tr>
+        <td>${mantEsc(f.area)}</td>
+        <td><span class="llm-badge" style="color:${e.color};background:${e.color}22">${e.icono} ${e.etiqueta}</span></td>
+        <td><div style="display:flex;align-items:center;gap:8px;"><div style="flex:1;height:8px;background:#e5e7eb;border-radius:99px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:${e.color};"></div></div><b style="font-size:11px;min-width:36px;text-align:right;">${pct}%</b></div></td>
+        <td style="text-align:center">${f.estado === 'sin' && !f.efectivos ? '—' : `${f.diasLlenos}/${f.total}`}</td>
+        <td>${mantEsc(f.pendientes)}</td>
+        ${puedeVerContacto ? `<td>${contacto || '<span style="color:var(--txt3)">sin acceso asignado</span>'}</td>` : ''}
+      </tr>`;
+    }).join('') + '</tbody></table>';
+    return;
+  }
 
   $('llm-lista').innerHTML = `<table class="llm-tabla"><thead><tr>
       <th>Área</th><th>Estado</th><th style="text-align:center">Días llenos</th><th>Días pendientes</th><th style="text-align:center">Intentos usados</th><th style="text-align:center">Le quedan</th>${hayEnvios ? '<th>Envío</th><th>Quién envió</th><th>Fecha y hora</th>' : ''}${puedeVerContacto ? '<th>Contacto</th>' : ''}
@@ -16050,7 +16143,11 @@ function iniciarLlenadoMes() {
   const hoy = obtenerFechaParts();
   const mesPasado = obtenerPeriodoAnterior(hoy.periodo);
   const opciones = [];
-  let p = mesPasado;                       // últimos 12 meses terminados (sin el mes en curso)
+  {                                        // el mes en curso va primero: muestra el AVANCE de llenado
+    const [aC, mC] = hoy.periodo.split('-');
+    opciones.push(`<option value="${hoy.periodo}">${obtenerNombreMes(mC)} ${aC} (mes en curso · avance)</option>`);
+  }
+  let p = mesPasado;                       // últimos 12 meses terminados
   for (let i = 0; i < 12; i++) {
     const [a, m] = p.split('-');
     opciones.push(`<option value="${p}">${obtenerNombreMes(m)} ${a}${p === mesPasado ? ' (mes pasado)' : ''}</option>`);
@@ -16069,7 +16166,7 @@ function cerrarModalLlenadoMes() {
 async function exportarLlenadoMesExcel() {
   if (esSupervisorAreas()) { toast('❌ Su perfil es de solo consulta', 'err'); return; }
   if (!llenadoMesCache) { toast('Todavía no hay datos cargados', 'err'); return; }
-  const { periodo, filas, puedeVerContacto } = llenadoMesCache;
+  const { periodo, filas, puedeVerContacto, enCurso } = llenadoMesCache;
   const hayEnvios = filas.some(f => f.envio);
   try {
     if (!window.ExcelJS) {
@@ -16081,7 +16178,15 @@ async function exportarLlenadoMesExcel() {
     }
     const [anio, mesNum] = periodo.split('-');
     const hayNotas = filas.some(f => f.nota);
-    const columnas = [
+    const columnas = enCurso ? [
+      { header: 'ÁREA', key: 'area', width: 46 },
+      { header: 'ESTADO', key: 'estado', width: 20 },
+      { header: 'AVANCE', key: 'avance', width: 11 },
+      { header: 'DÍAS LLENOS', key: 'llenos', width: 13 },
+      { header: 'DÍAS TRANSCURRIDOS', key: 'total', width: 14 },
+      { header: 'DÍAS ATRASADOS', key: 'pendientes', width: 30 },
+      { header: 'EFECTIVOS', key: 'efectivos', width: 11 },
+    ] : [
       { header: 'ÁREA', key: 'area', width: 46 },
       { header: 'ESTADO', key: 'estado', width: 26 },
       { header: 'DÍAS LLENOS', key: 'llenos', width: 13 },
@@ -16112,7 +16217,8 @@ async function exportarLlenadoMesExcel() {
       const e = ESTADOS_LLENADO[f.estado];
       const fila = ws.addRow({
         area: f.area, estado: e.etiqueta,
-        llenos: f.estado === 'sin' ? '' : f.diasLlenos, total: f.total,
+        llenos: (f.estado === 'sin' && !f.efectivos) ? '' : f.diasLlenos, total: f.total,
+        avance: enCurso ? (f.avance || 0) / 100 : '',
         pendientes: f.pendientes, efectivos: f.efectivos || '',
         cierre: f.fechaCierre,
         intUsados: f.intentosUsados === null ? '' : f.intentosUsados,
@@ -16135,6 +16241,7 @@ async function exportarLlenadoMesExcel() {
         fila.getCell('envCant').alignment = { horizontal: 'center' };
       }
       ['llenos', 'total', 'efectivos', 'intUsados', 'intQuedan'].forEach(k => { fila.getCell(k).alignment = { horizontal: 'center' }; });
+      if (enCurso) { fila.getCell('avance').numFmt = '0%'; fila.getCell('avance').alignment = { horizontal: 'center' }; }
     });
     const cab = ws.getRow(1);
     cab.font = { bold: true, color: { argb: 'FFFFFFFF' } };
@@ -16146,10 +16253,11 @@ async function exportarLlenadoMesExcel() {
     // Hoja de resumen
     const wr = wb.addWorksheet('Resumen');
     wr.columns = [{ width: 34 }, { width: 14 }];
-    wr.addRow([`LLENADO DE ÁREAS — ${obtenerNombreMes(mesNum).toUpperCase()} ${anio}`]).font = { bold: true, size: 13 };
+    wr.addRow([`${enCurso ? 'AVANCE DE LLENADO' : 'LLENADO DE ÁREAS'} — ${obtenerNombreMes(mesNum).toUpperCase()} ${anio}`]).font = { bold: true, size: 13 };
     wr.addRow([`Generado: ${new Date().toLocaleString('es-EC')}`]).font = { italic: true, color: { argb: 'FF666666' } };
+    if (enCurso) wr.addRow([`Cuenta hasta el día ${llenadoMesCache.diaCorte} (hoy todavía se está llenando)`]).font = { italic: true, color: { argb: 'FF666666' } };
     wr.addRow([]);
-    Object.entries(ESTADOS_LLENADO).forEach(([k, e]) => {
+    Object.entries(ESTADOS_LLENADO).filter(([k]) => (enCurso ? ESTADOS_MES_EN_CURSO : ESTADOS_MES_TERMINADO).includes(k)).forEach(([k, e]) => {
       const r = wr.addRow([e.etiqueta, filas.filter(f => f.estado === k).length]);
       r.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: e.fondoXlsx } };
       r.getCell(2).alignment = { horizontal: 'center' };
@@ -16169,7 +16277,7 @@ async function exportarLlenadoMesExcel() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `LLENADO_AREAS_${periodo}.xlsx`;
+    link.download = `${enCurso ? 'AVANCE_LLENADO' : 'LLENADO_AREAS'}_${periodo}.xlsx`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
