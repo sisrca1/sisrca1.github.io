@@ -6688,7 +6688,7 @@ async function cargarMisEnvios() {
         <p>No hay envíos registrados todavía.</p></div>`;
       return;
     }
-    lista.innerHTML=docs.slice(0,3).map(d=>`
+    lista.innerHTML=docs.slice(0,4).map(d=>`
       <div class="mis-envio-item${d.archivado?' mei-archivado':''}" id="mei-${d.id}">
         <div class="mei-ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>
         <div class="mei-info">
@@ -8114,9 +8114,10 @@ async function generarComprobantePDFComoURL(d) {
 
     doc.setFillColor(22,163,74);
     doc.circle(W/2, 62, 8, 'F');
-    doc.setTextColor(255,255,255);
-    doc.setFontSize(14); doc.setFont('helvetica','bold');
-    doc.text('✓', W/2, 66, { align:'center' });
+    // Marca de verificación dibujada con trazos (el tipo de letra del PDF no trae el símbolo ✓)
+    doc.setDrawColor(255,255,255); doc.setLineWidth(1.3);
+    doc.line(W/2-3.6, 62.2, W/2-1.1, 64.8);
+    doc.line(W/2-1.1, 64.8, W/2+3.8, 59.2);
 
     doc.setTextColor(17,24,39);
     doc.setFontSize(16); doc.setFont('helvetica','bold');
@@ -8126,10 +8127,11 @@ async function generarComprobantePDFComoURL(d) {
     doc.text('Su entrega fue guardada correctamente en el sistema RCA.', W/2, 85, { align:'center' });
 
     const campos = [
-      ['ENVIADO POR', d.nombre],
+      d.cargadoPorAdmin ? ['CARGADO POR', 'Administrador · ' + (d.nombre || '')] : ['ENVIADO POR', d.nombre],
       ['CORREO',      d.email],
       ['ÁREA',        d.area],
       ['ARCHIVO',     d.archivo],
+      ['INFORME DE ENTREGA', d.informe||'—'],
       ['ACTA PDF',    d.acta||'—'],
       ['TAMAÑO',      d.tamano],
       ['FECHA',       d.fecha],
@@ -8138,9 +8140,9 @@ async function generarComprobantePDFComoURL(d) {
     let y = 95;
     campos.forEach(([lbl,val],i) => {
       doc.setFillColor(i%2===0?248:255, i%2===0?250:255, i%2===0?252:255);
-      doc.rect(14, y-5, W-28, 12, 'F');
+      doc.rect(14, y-7, W-28, 12, 'F');
       doc.setDrawColor(226,232,240); doc.setLineWidth(0.3);
-      doc.rect(14, y-5, W-28, 12, 'S');
+      doc.rect(14, y-7, W-28, 12, 'S');
       doc.setTextColor(148,163,184); doc.setFontSize(7); doc.setFont('helvetica','bold');
       doc.text(lbl, 18, y);
       doc.setTextColor(30,41,59); doc.setFontSize(10); doc.setFont('helvetica','normal');
@@ -9120,7 +9122,7 @@ async function subirEntregaAdmin() {
     let comprobanteURL = null;
     try {
       const compDataUrl = await generarComprobantePDFComoURL({
-        nombre: usuario.nombre, email: usuario.email, area, archivo: nombreArchivo, informe: nombreInforme,
+        nombre: usuario.nombre, cargadoPorAdmin: true, email: usuario.email, area, archivo: nombreArchivo, informe: nombreInforme,
         acta: nombreActa || '—', tamano: formatSize(fNov.size), fecha: fechaTexto, hora: horaTexto, registro,
         driveLink: rNov.link, informeLink: rInf.link || '', actaLink: rActa ? rActa.link : ''
       });
