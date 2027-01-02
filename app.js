@@ -17016,7 +17016,7 @@ function infConstruirPdf(jsPDF, d, imgs) {
 
   /* — Cuerpo — */
   const cuerpo = 'Previo atento y cordial saludo, pasando por el respectivo órgano Regular de mis inmediatos ' +
-    'superiores me dirijo a usted mi Coronel, para hacer la entrega del respectivo formato de los parámetros ' +
+    'superiores me dirijo a usted mi Coronel, para hacer la entrega de las Novedades del Registro de Control de Asistencia (RCA) ' +
     'que corresponde al mes de ' + d.mesTexto + ', ' + d.areaTexto + '.';
   y = infJustificar(doc, cuerpo, LM, y, ANCHO, PASO);
   if (d.motivo) {
