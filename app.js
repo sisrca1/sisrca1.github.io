@@ -6903,6 +6903,34 @@ function normalizarParaArchivo(txt) {
     .trim();
 }
 
+/* ── Número de registro con mensaje oculto ──
+   RCA- + (fecha AAAAMMDD + hora HHMMSS + primeras 12 letras del área) cifrados con César +3
+   (letras: A→D…; números: 0→3…). Para leerlo se retrocede 3. La hora hace que casi nunca se repita. */
+function cifrarCesar3(txt) {
+  return String(txt || '').replace(/[A-Z0-9]/g, c => {
+    if (c >= '0' && c <= '9') return String.fromCharCode(48 + (c.charCodeAt(0) - 48 + 3) % 10);
+    return String.fromCharCode(65 + (c.charCodeAt(0) - 65 + 3) % 26);
+  });
+}
+function descifrarCesar3(txt) {
+  return String(txt || '').replace(/[A-Z0-9]/g, c => {
+    if (c >= '0' && c <= '9') return String.fromCharCode(48 + (c.charCodeAt(0) - 48 + 7) % 10);
+    return String.fromCharCode(65 + (c.charCodeAt(0) - 65 + 23) % 26);
+  });
+}
+function generarNumeroRegistro(area, fechaISO = null) {
+  const ahora = new Date();
+  const partes = {};
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guayaquil', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+    .formatToParts(ahora).forEach(x => { partes[x.type] = x.value; });
+  const fecha = /^\d{4}-\d{2}-\d{2}$/.test(fechaISO || '') ? String(fechaISO).replace(/-/g, '') : `${partes.year}${partes.month}${partes.day}`;
+  const hora = `${partes.hour}${partes.minute}${partes.second}`;
+  const areaLimpia = String(area || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+  return 'RCA-' + cifrarCesar3(fecha + hora + areaLimpia);
+}
+window.descifrarRegistroRCA = reg => descifrarCesar3(String(reg || '').replace(/^RCA-/, '').replace(/-\d+$/, ''));
+
 function nombreBaseEnvio(areaVal) {
   const mesReporte = obtenerMesReporte();
   const mesNum     = String(mesReporte.getMonth() + 1).padStart(2, '0');
@@ -7957,7 +7985,7 @@ async function enviarArchivo() {
         p => setProgreso(55 + Math.round(p*0.10), `Subiendo Acta... ${Math.round(p)}%`));
     }
 
-    const numRegistro = 'RCA-' + Date.now().toString(36).toUpperCase();
+    const numRegistro = generarNumeroRegistro(areaVal);
 
     /* 4. Generar comprobante PDF */
     pasoEnvio = 'al generar el comprobante';
@@ -8130,9 +8158,9 @@ async function generarComprobantePDFComoURL(d) {
       d.cargadoPorAdmin ? ['CARGADO POR', 'Administrador · ' + (d.nombre || '')] : ['ENVIADO POR', d.nombre],
       ['CORREO',      d.email],
       ['ÁREA',        d.area],
-      ['ARCHIVO',     d.archivo],
+      ['NOVEDADES',   d.archivo],
       ['INFORME DE ENTREGA', d.informe||'—'],
-      ['ACTA PDF',    d.acta||'—'],
+      ...((d.acta && d.acta !== '—') ? [['INFORME DE ATRASO', d.acta]] : []),   // solo aparece si se subió un Acta
       ['TAMAÑO',      d.tamano],
       ['FECHA',       d.fecha],
       ['HORA',        d.hora],
@@ -8950,7 +8978,7 @@ async function subirCargaMasiva() {
       const r = await subirADriveViaScript(f.file, nombreInforme, { tipo: 'archivo', area: f.area, mesTexto,
         onProgress: p => { const q = Math.round(p / 10) * 10; if (q !== ultimo) { ultimo = q; f.prog = Math.round(p); _cmPintar(); } } });
       const mId = String(r.link || '').match(/\/d\/([a-zA-Z0-9-_]+)\//);
-      const registro = 'RCA-' + Date.now().toString(36).toUpperCase() + '-' + f.id;
+      const registro = generarNumeroRegistro(f.area, f.fecha) + '-' + f.id;
       const doc = {
         uid: usuario.uid, nombre: `Carga masiva · ${usuario.nombre || 'Administrador'}`, email: usuario.email, foto: usuario.foto || '',
         area: f.area, nombreArchivo: nombreInforme, nombreOriginal: f.file.name, nombreInforme,
@@ -9116,7 +9144,7 @@ async function subirEntregaAdmin() {
     }
     _ultimaCarpetaAreaId = rNov.carpetaId;
 
-    const registro = 'RCA-' + Date.now().toString(36).toUpperCase();
+    const registro = generarNumeroRegistro(area, fecha);
     pasoActual = 'al generar el comprobante';
     paso('Generando comprobante…');
     let comprobanteURL = null;
