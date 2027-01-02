@@ -743,6 +743,42 @@
       </div>
       </div>
 
+      <div id="panel-entrega-admin" style="display:none;">
+      <div class="sec-titulo">📥 Subir la entrega de un área (administrador)</div>
+      <div class="panel-white" style="margin-bottom:20px;padding:16px 20px;">
+        <p style="font-size:12px;color:var(--txt2);margin-bottom:12px;">
+          Suba las <strong>novedades firmadas</strong> y el <strong>Informe de Entrega</strong> de un área por ella. Queda registrado como entrega
+          de esa área en el mes elegido, con la fecha que indique, y se guarda en su carpeta de Drive con los nombres estándar.
+          No se envían correos, salvo que active la casilla.
+        </p>
+        <datalist id="ea-areas-datalist"></datalist>
+        <div class="filtros-grid">
+          <div class="filtro-campo"><label>Área</label>
+            <input type="text" id="ea-area" list="ea-areas-datalist" class="filtro-input" placeholder="Escriba o elija el área" onchange="eaRevisarExistente()"></div>
+          <div class="filtro-campo"><label>Mes reportado</label>
+            <select id="ea-mes" class="filtro-select" onchange="eaCambiarMes()"></select></div>
+          <div class="filtro-campo"><label>Fecha de entrega</label>
+            <input type="date" id="ea-fecha" class="filtro-input"></div>
+        </div>
+        <div class="filtros-grid" style="margin-top:10px;">
+          <div class="filtro-campo"><label>Novedades firmadas (PDF, RAR o ZIP) *</label>
+            <input type="file" id="ea-novedades" accept=".pdf,.rar,.zip" class="filtro-input"></div>
+          <div class="filtro-campo"><label>Informe de Entrega (PDF) *</label>
+            <input type="file" id="ea-informe" accept=".pdf" class="filtro-input"></div>
+          <div class="filtro-campo"><label>Acta de atraso (PDF, opcional)</label>
+            <input type="file" id="ea-acta" accept=".pdf" class="filtro-input"></div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-top:10px;cursor:pointer;">
+          <input type="checkbox" id="ea-correos"> Enviar también los correos de notificación
+        </label>
+        <div id="ea-aviso" style="font-size:12px;margin-top:8px;"></div>
+        <div style="display:flex;align-items:center;gap:12px;margin-top:12px;">
+          <button class="btn-acc btn-acc-orange" id="btn-ea-subir" onclick="subirEntregaAdmin()">⬆ Subir entrega del área</button>
+          <span id="ea-prog" style="font-size:12px;color:var(--txt2);"></span>
+        </div>
+      </div>
+      </div>
+
       <div id="panel-carga-masiva" style="display:none;">
       <div class="sec-titulo">📎 Carga masiva de informes firmados</div>
       <div class="panel-white" style="margin-bottom:20px;padding:16px 20px;">
@@ -2839,6 +2875,6 @@
   });
 </script>
 
-<script type="module" src="app.js?v=20270102c"></script>
+<script type="module" src="app.js?v=20270102d"></script>
 </body>
 </html>

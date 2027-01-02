@@ -8377,6 +8377,7 @@ function renderAdmin(docs) {
   $('filtro-resultado').textContent = `${docs.length} registro${docs.length!==1?'s':''} encontrado${docs.length!==1?'s':''}`;
   renderRegistroEnvios();
   { const pp = $('panel-pendientes-envio'); if (pp) pp.style.display = esAdmin() ? '' : 'none'; }
+  { const ea = $('panel-entrega-admin'); if (ea) { ea.style.display = esAdmin() ? '' : 'none'; if (esAdmin()) { try { iniciarPanelEntregaAdmin(); } catch (e) { console.warn(e); } } } }
   { const cm = $('panel-carga-masiva'); if (cm) { cm.style.display = esAdmin() ? '' : 'none'; if (esAdmin()) { try { iniciarPanelCargaMasiva(); } catch (e) { console.warn(e); } } } }
 }
 
@@ -8991,6 +8992,199 @@ window.cambiarAccionCargaMasiva = cambiarAccionCargaMasiva;
 window.quitarArchivoCargaMasiva = quitarArchivoCargaMasiva;
 window.limpiarCargaMasiva = limpiarCargaMasiva;
 window.subirCargaMasiva = subirCargaMasiva;
+
+/* ══════════════════════════════════
+   SUBIR LA ENTREGA DE UN ÁREA (solo administrador)
+   Novedades firmadas + Informe de Entrega (+ Acta opcional) subidos por el administrador
+   en nombre de un área: mismos nombres estándar y carpeta de Drive que un envío normal,
+   mes reportado y fecha a elección, comprobante PDF, sin correos salvo que se active.
+══════════════════════════════════ */
+let _eaAreas = [];
+let _eaIniciado = false;
+let _eaEnCurso = false;
+
+async function iniciarPanelEntregaAdmin() {
+  if (!esAdmin() || _eaIniciado) return;
+  const sel = $('ea-mes'); if (!sel) return;
+  _eaIniciado = true;
+  const actual = obtenerFechaParts().periodo;
+  sel.innerHTML = '';
+  for (let i = 1; i <= 12; i++) {
+    const p = desplazarPeriodo(actual, -i);
+    const o = document.createElement('option'); o.value = p;
+    o.textContent = _cmNombreMes(p) + (i === 1 ? ' (mes pasado)' : '');
+    sel.appendChild(o);
+  }
+  try {
+    _eaAreas = (await obtenerAreasNovedades()).map(a => String(a || '').trim()).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'));
+  } catch (e) { _eaAreas = []; }
+  const dl = $('ea-areas-datalist');
+  if (dl) dl.innerHTML = _eaAreas.map(a => `<option value="${mantEsc(a)}"></option>`).join('');
+  eaCambiarMes();
+}
+
+function _eaAreaCanonica(txt) {
+  const k = String(txt || '').trim().toLowerCase();
+  return _eaAreas.find(a => a.toLowerCase() === k) || '';
+}
+
+function eaCambiarMes() {
+  const p = $('ea-mes')?.value; if (!p) return;
+  const v = _cmVentanaFechas(p), f = $('ea-fecha');
+  if (f) { f.min = v.min; f.max = v.max; f.value = _cmFechaDefecto(p); }
+  eaRevisarExistente();
+}
+
+async function eaRevisarExistente() {
+  const box = $('ea-aviso'); if (!box) return;
+  const area = _eaAreaCanonica($('ea-area')?.value), p = $('ea-mes')?.value;
+  if (!area || !p) { box.innerHTML = ''; return; }
+  try {
+    const lista = await obtenerEntregasDeMesReportado(p);
+    const k = area.toLowerCase();
+    const previos = (lista || []).filter(d => d.area && String(d.area).toLowerCase().trim() === k && d.timestamp && _periodoReportadoDeEnvio(d.timestamp) === p);
+    box.innerHTML = previos.length
+      ? `<span style="color:#d97706;font-weight:700;">⚠️ Esta área ya tiene ${previos.length} entrega(s) de ${_cmNombreMes(p)}. Al subir se reemplazará el registro (los archivos anteriores no se borran de Drive).</span>`
+      : `<span style="color:#16a34a;">✓ Esta área aún no tiene entrega de ${_cmNombreMes(p)}.</span>`;
+  } catch (e) { box.innerHTML = ''; }
+}
+
+async function subirEntregaAdmin() {
+  if (!esAdmin() || _eaEnCurso) return;
+  const areaTxt = $('ea-area').value;
+  const area = _eaAreaCanonica(areaTxt);
+  if (!area) { toast('Elija un área de la lista', 'err'); return; }
+  const periodo = $('ea-mes').value;
+  const fecha = $('ea-fecha').value;
+  const v = _cmVentanaFechas(periodo);
+  if (!fecha || fecha < v.min || fecha > v.max) { toast(`La fecha debe estar entre ${v.min} y ${v.max}`, 'err'); return; }
+  const fNov = $('ea-novedades').files[0], fInf = $('ea-informe').files[0], fActa = $('ea-acta').files[0] || null;
+  if (!fNov) { toast('Seleccione las novedades firmadas', 'err'); return; }
+  if (!fInf) { toast('El Informe de Entrega PDF es obligatorio', 'err'); return; }
+  const extNov = (fNov.name.split('.').pop() || '').toLowerCase();
+  if (!['pdf', 'rar', 'zip'].includes(extNov)) { toast('Las novedades deben ser PDF, RAR o ZIP', 'err'); return; }
+  if ((fInf.name.split('.').pop() || '').toLowerCase() !== 'pdf') { toast('El Informe de Entrega debe ser PDF', 'err'); return; }
+  if (fActa && (fActa.name.split('.').pop() || '').toLowerCase() !== 'pdf') { toast('El Acta debe ser PDF', 'err'); return; }
+  const conCorreos = !!$('ea-correos').checked;
+
+  const [a, m] = periodo.split('-').map(Number);
+  const base = `${String(m).padStart(2, '0')}_${MESES_ES[m - 1]}_${normalizarParaArchivo(area)}_${a}`;
+  const nombreArchivo = `${base}.${extNov}`, nombreInforme = `${base}_INFORME.pdf`, nombreActa = fActa ? `${base}_ATRASO.pdf` : null;
+
+  // Entregas previas de esa área y mes (lectura fresca)
+  let previos = [];
+  try {
+    const q = window._fb.query(window._fb.collection(db, 'entregas'), window._fb.where('area', '==', area));
+    const snap = await window._fb.getDocs(q);
+    previos = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(d => d.timestamp && _periodoReportadoDeEnvio(d.timestamp) === periodo);
+  } catch (e) { console.warn('No se pudieron revisar las entregas previas:', e); }
+
+  const ok = await confirmarAccion(
+    `Se subirá la entrega de «${area}» — ${_cmNombreMes(periodo)} (fecha ${fecha}):\n• ${nombreArchivo}\n• ${nombreInforme}` +
+    (nombreActa ? `\n• ${nombreActa}` : '') +
+    (previos.length ? `\n\nEsa área ya tiene ${previos.length} entrega(s) de ese mes: se reemplazará el registro (los archivos anteriores siguen en Drive).` : '') +
+    `\n\n${conCorreos ? 'Se enviarán los correos de notificación.' : 'No se enviarán correos.'}`, 'Subir entrega del área');
+  if (!ok) return;
+
+  _eaEnCurso = true;
+  const btn = $('btn-ea-subir'), prog = $('ea-prog');
+  btn.disabled = true;
+  const paso = t => { if (prog) prog.textContent = t; };
+  let pasoActual = 'preparando';
+  try {
+    const hoyISO = fechaHoyISO();
+    const ahora = new Date();
+    const ts = fecha === hoyISO ? ahora.toISOString() : `${fecha}T17:00:00.000Z`;   // otro día: 12:00 hora de Guayaquil
+    const fechaTexto = new Date(ts).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: 'long', year: 'numeric' });
+    const horaTexto = new Date(ts).toLocaleTimeString('es-EC', { timeZone: 'America/Guayaquil', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const mesTexto = `${MESES_ES[m - 1]} ${a}`;
+
+    pasoActual = 'al subir las novedades firmadas';
+    paso('Subiendo novedades firmadas… 0%');
+    const rNov = await subirADriveViaScript(fNov, nombreArchivo, { tipo: 'archivo', area, mesTexto, onProgress: p => paso(`Subiendo novedades firmadas… ${Math.round(p)}%`) });
+    pasoActual = 'al subir el Informe de Entrega';
+    paso('Subiendo Informe de Entrega… 0%');
+    const rInf = await subirADriveViaScript(fInf, nombreInforme, { tipo: 'archivo', area, mesTexto, onProgress: p => paso(`Subiendo Informe de Entrega… ${Math.round(p)}%`) });
+    let rActa = null;
+    if (fActa) {
+      pasoActual = 'al subir el Acta';
+      paso('Subiendo Acta… 0%');
+      rActa = await subirADriveViaScript(fActa, nombreActa, { tipo: 'archivo', area, mesTexto, onProgress: p => paso(`Subiendo Acta… ${Math.round(p)}%`) });
+    }
+    _ultimaCarpetaAreaId = rNov.carpetaId;
+
+    const registro = 'RCA-' + Date.now().toString(36).toUpperCase();
+    pasoActual = 'al generar el comprobante';
+    paso('Generando comprobante…');
+    let comprobanteURL = null;
+    try {
+      const compDataUrl = await generarComprobantePDFComoURL({
+        nombre: usuario.nombre, email: usuario.email, area, archivo: nombreArchivo, informe: nombreInforme,
+        acta: nombreActa || '—', tamano: formatSize(fNov.size), fecha: fechaTexto, hora: horaTexto, registro,
+        driveLink: rNov.link, informeLink: rInf.link || '', actaLink: rActa ? rActa.link : ''
+      });
+      if (compDataUrl) comprobanteURL = await subirComprobantePDFaDrive(compDataUrl, registro);
+    } catch (e) { console.warn('Comprobante de la entrega del administrador:', e); }
+
+    pasoActual = 'al registrar la entrega en el sistema (los archivos ya están en Drive)';
+    paso('Registrando…');
+    const mId = String(rNov.link || '').match(/\/d\/([a-zA-Z0-9-_]+)\//);
+    const doc = {
+      uid: usuario.uid, nombre: `Cargado por administrador · ${usuario.nombre || 'Administrador'}`, email: usuario.email, foto: usuario.foto || '',
+      area, nombreArchivo, nombreOriginal: fNov.name, nombreInforme, nombreActa,
+      tamanoBytes: fNov.size, tamanoTexto: formatSize(fNov.size),
+      metodo: 'google_drive', storageURL: rNov.link, informeURL: rInf.link || null, actaURL: rActa ? rActa.link : null, comprobanteURL,
+      driveFileId: mId ? mId[1] : null, detalle: 'Entrega cargada por el administrador',
+      registro, cargaAdmin: true, periodoReportado: periodo, fechaTexto, horaTexto, timestamp: ts
+    };
+    const ref = await window._fb.addDoc(window._fb.collection(db, 'entregas'), doc);
+    // Se reemplaza el registro anterior de esa área y mes solo cuando el nuevo ya quedó guardado
+    for (const p of previos) { try { await window._fb.deleteDoc(window._fb.doc(db, 'entregas', p.id)); } catch (e) { console.warn('No se pudo quitar el registro anterior', p.id, e); } }
+
+    if (conCorreos) {
+      try {
+        await enviarCorreosNotificacion({
+          nombre: usuario.nombre, email: usuario.email, area, archivo: nombreArchivo, informe: nombreInforme, acta: nombreActa || '—',
+          tamano: formatSize(fNov.size), fecha: fechaTexto, hora: horaTexto, registro,
+          driveLink: rNov.link, informeLink: rInf.link || null, actaLink: rActa ? rActa.link : null,
+          linkCarpeta: rNov.carpetaId ? `https://drive.google.com/drive/folders/${rNov.carpetaId}` : `https://drive.google.com/drive/folders/${GDRIVE_CARPETA_GENERAL}`,
+          comprobanteUrl: comprobanteURL || ''
+        });
+      } catch (e) { console.warn('Correos de la entrega del administrador:', e); toast('⚠️ La entrega se guardó, pero no se pudieron enviar los correos', 'info'); }
+    }
+
+    // Refresco de lo que hay en pantalla
+    _entregasPorPeriodoCache.delete(periodo); _cmEnviosPorMes.delete(periodo);
+    if (docsAdmin.length) {
+      const idsQuitados = new Set(previos.map(p => p.id));
+      docsAdmin = [{ id: ref.id, ...doc }, ...docsAdmin.filter(d => !idsQuitados.has(d.id))].sort((x, y) => (y.timestamp || '').localeCompare(x.timestamp || ''));
+    }
+    _adminTs = 0;
+    try {
+      await registrarEnAuditoria('subir_entrega_admin', area, usuario.email, null, periodo,
+        { area, periodo, fecha, archivos: [nombreArchivo, nombreInforme, nombreActa].filter(Boolean), reemplazo: previos.length, correos: conCorreos, registro },
+        `Entrega de «${area}» (${_cmNombreMes(periodo)}) cargada por el administrador${previos.length ? ' — reemplazó ' + previos.length + ' registro(s)' : ''}`);
+    } catch (e) { console.warn('Auditoría de la entrega del administrador:', e); }
+
+    toast(`✅ Entrega de ${area} registrada (${_cmNombreMes(periodo)})`, 'ok');
+    ['ea-novedades', 'ea-informe', 'ea-acta'].forEach(id => { const el = $(id); if (el) el.value = ''; });
+    $('ea-area').value = '';
+    $('ea-correos').checked = false;
+    paso('');
+    eaRevisarExistente();
+  } catch (e) {
+    console.error('Entrega del administrador:', e);
+    toast(`❌ Falló ${pasoActual}: ${e.message || e}`, 'err');
+    paso('');
+  } finally {
+    _eaEnCurso = false;
+    btn.disabled = false;
+  }
+}
+window.iniciarPanelEntregaAdmin = iniciarPanelEntregaAdmin;
+window.eaCambiarMes = eaCambiarMes;
+window.eaRevisarExistente = eaRevisarExistente;
+window.subirEntregaAdmin = subirEntregaAdmin;
 
 function renderizarControlesPaginacion(contenedorId, totalItems, paginaActual, funcCambiarPagina) {
   const totalPaginas = Math.max(1, Math.ceil(totalItems / POR_PAGINA_ENVIOS));
@@ -12946,6 +13140,7 @@ const ACCIONES_AUDITORIA = [
     { v: 'preparar_mes',                  l: 'Preparar mes en todas las áreas' },
     { v: 'crear_mes_anterior',            l: 'Crear mes anterior (retroactivo)' },
     { v: 'carga_masiva_informes',         l: 'Carga masiva de informes firmados' },
+    { v: 'subir_entrega_admin',           l: 'Entrega de un área cargada por el administrador' },
     { v: 'limpiar_desbloqueos_obsoletos', l: 'Limpiar solicitudes de desbloqueo obsoletas' },
     { v: 'exencion_atraso',               l: 'Excepción del Informe de Atraso' },
   ]},
