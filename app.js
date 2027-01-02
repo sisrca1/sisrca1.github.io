@@ -4828,7 +4828,8 @@ function aplicarVisibilidadTabsAdmin() {
 
   document.querySelectorAll('.admin-tab').forEach(tab => {
     const tabName = tab.dataset.tab;
-    const permitido = tabPermitido(tabName);
+    // La pestaña «Reportes» está oculta a pedido de la administradora (el código sigue, solo no se muestra)
+    const permitido = tabName !== 'resumen' && tabPermitido(tabName);
     tab.style.display = permitido ? 'inline-flex' : 'none';
     if (permitido && !primeraVisible) primeraVisible = tabName;
   });
