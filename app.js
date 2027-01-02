@@ -17006,7 +17006,7 @@ function infConstruirPdf(jsPDF, d, imgs) {
 
   /* — FECHA / ASUNTO — */
   doc.setFont('times', 'bold'); doc.text('FECHA:', LM, y);
-  doc.setFont('times', 'normal'); doc.text(d.lugar + ', ' + d.fechaTexto + '.', LM + doc.getTextWidth('FECHA:  ') + 0.5, y);
+  doc.setFont('times', 'normal'); doc.text(d.fechaTexto + '.', LM + doc.getTextWidth('FECHA:  ') + 0.5, y);
   y += PASO + 4.5;
   doc.setFont('times', 'bold'); doc.text('ASUNTO:', LM, y);
   const xAsunto = LM + doc.getTextWidth('ASUNTO:  ') + 0.5;
